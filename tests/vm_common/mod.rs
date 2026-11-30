@@ -9,8 +9,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use tsint::value::Value;
 use tsint::Interpreter;
+use tsint::value::Value;
 
 /// ソースを実行し、export された値の一覧を返す（失敗したら panic）。
 pub fn run_ok(src: &str) -> Vec<(Rc<str>, Value)> {

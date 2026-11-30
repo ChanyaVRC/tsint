@@ -2,6 +2,7 @@
 
 mod vm_common;
 
+use std::assert_matches;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -9,7 +10,7 @@ use std::rc::Rc;
 use tsint::module::{ModuleHost, ModuleOutcome};
 use tsint::value::Value;
 use tsint::vm::{HostPromise, ModuleTaskState, PumpState};
-use tsint::{parse_module, InterpError, Interpreter};
+use tsint::{InterpError, Interpreter, parse_module};
 use vm_common::{as_bool, as_num, as_str, eval_bool, eval_num, eval_str, export, run_err, run_ok};
 
 // =====================================================================
@@ -339,10 +340,10 @@ fn t6_regex_deep_groups() {
 fn t6_ts_parser_deep_parens() {
     let deep_src = format!("{}1{}", "(".repeat(2000), ")".repeat(2000));
     let mut interp = Interpreter::new();
-    match interp.run_module(&deep_src, "deep.ts") {
-        Err(InterpError::Parse(_)) => {}
-        other => panic!("ParseError を期待しましたが: {other:?}"),
-    }
+    assert_matches!(
+        interp.run_module(&deep_src, "deep.ts"),
+        Err(InterpError::Parse(_))
+    );
 }
 
 // =====================================================================
@@ -423,10 +424,10 @@ fn t9_computed_key_methods_no_panic() {
     assert_eq!(as_num(&export(&run_ok(src), "r")), 141.0);
 
     let mut interp = Interpreter::new();
-    match interp.run_module(r#"class A { ["m"]() { return 1; } }"#, "cls.ts") {
-        Err(InterpError::Compile(_)) => {}
-        other => panic!("CompileError を期待しましたが: {other:?}"),
-    }
+    assert_matches!(
+        interp.run_module(r#"class A { ["m"]() { return 1; } }"#, "cls.ts"),
+        Err(InterpError::Compile(_))
+    );
 }
 
 // =====================================================================
@@ -655,7 +656,7 @@ fn t16_pending_module_later_rejection_reports_unhandled_and_run_module_cancels()
         .unwrap();
         let chunk = tsint::compiler::compile_module(&m).unwrap();
         let st = interp.vm().start_module_task(chunk).unwrap();
-        assert!(matches!(st, ModuleTaskState::Pending));
+        assert_matches!(st, ModuleTaskState::Pending);
         assert!(unhandled.borrow().is_empty());
 
         let hp = pending.borrow_mut().take().unwrap();
@@ -676,9 +677,11 @@ fn t16_pending_module_later_rejection_reports_unhandled_and_run_module_cancels()
         interp.register_native_async("gate", 0, move |_vm, _this, _args, hp| {
             *p2.borrow_mut() = Some(hp);
         });
-        assert!(interp
-            .run_module(r#"await gate(); console.log("should-not-run");"#, "sync.ts")
-            .is_err());
+        assert!(
+            interp
+                .run_module(r#"await gate(); console.log("should-not-run");"#, "sync.ts")
+                .is_err()
+        );
         let hp = pending.borrow_mut().take().unwrap();
         hp.resolve(interp.vm(), Value::Undefined);
         interp.run_event_loop();
@@ -695,10 +698,10 @@ fn t16_pending_module_later_rejection_reports_unhandled_and_run_module_cancels()
         });
         let ma = parse_module("await gate(); export const who = 'A';", "a.ts").unwrap();
         let ca = tsint::compiler::compile_module(&ma).unwrap();
-        assert!(matches!(
+        assert_matches!(
             interp.vm().start_module_task(ca).unwrap(),
             ModuleTaskState::Pending
-        ));
+        );
 
         // B の実行中に A を解決させる
         let hp = pending.borrow_mut().take().unwrap();
@@ -810,7 +813,7 @@ fn t19_entry_self_circular_import_and_repeated_graphs_isolated() {
         }),
     );
     let out = interp.run_module_graph("entry.ts", &host).unwrap();
-    assert!(matches!(out, ModuleOutcome::Settled(_)));
+    assert_matches!(out, ModuleOutcome::Settled(_));
     assert_eq!(*calls.borrow(), 1, "entry must only evaluate once");
 
     // 2 回目の run_module_graph が 1 回目の名前空間グローバルを上書きしない
@@ -843,10 +846,10 @@ fn t19_entry_self_circular_import_and_repeated_graphs_isolated() {
 #[test]
 fn t21_await_in_non_async_function_is_compile_error() {
     let mut interp = Interpreter::new();
-    match interp.run_module("function f() { await 1; return 2; }", "t21.ts") {
-        Err(InterpError::Compile(e)) => assert!(e.message.contains("await")),
-        other => panic!("CompileError を期待しましたが: {other:?}"),
-    }
+    assert_matches!(
+        interp.run_module("function f() { await 1; return 2; }", "t21.ts"),
+        Err(InterpError::Compile(e)) if e.message.contains("await")
+    );
     // トップレベル await は引き続き動作
     let ex = run_ok("export const r = await Promise.resolve(7);");
     assert_eq!(as_num(&export(&ex, "r")), 7.0);
@@ -941,7 +944,7 @@ fn t23_this_private_fields_array_index_and_var_hoisting() {
     assert_eq!(as_num(&export(&ex, "hiddenVal")), 123.0);
     assert_eq!(as_num(&export(&ex, "arr1")), 20.0);
     assert_eq!(as_num(&export(&ex, "arr01")), 99.0);
-    assert!(matches!(export(&ex, "arrPlus1"), Value::Undefined));
+    assert_matches!(export(&ex, "arrPlus1"), Value::Undefined);
     assert_eq!(as_str(&export(&ex, "varRes")), "undefined:5:7:undefined");
 }
 

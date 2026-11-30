@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use super::{define_props_obj, native, value_as_cow_str};
 use crate::value::*;
-use crate::vm::{is_internal_prop_key, number_to_js_string_into, with_str_buf_rc, Vm};
+use crate::vm::{Vm, is_internal_prop_key, number_to_js_string_into, with_str_buf_rc};
 
 /// `f64` で正確に表現できる JSON 整数桁数の高速パス上限。
 const FAST_INT_MAX_DIGITS: usize = 15;
@@ -166,7 +166,10 @@ fn json_stringify_into(
                 return Err(JsonStringifyErr::MaxDepth);
             }
             visited.push(ptr);
-            let res = match &b.kind {
+            let mut visited = std::mem::DropGuard::new(visited, |v| {
+                v.pop();
+            });
+            match &b.kind {
                 ObjKind::Array(items) => {
                     if items.is_empty() {
                         out.push_str("[]");
@@ -186,7 +189,7 @@ fn json_stringify_into(
                             if !indent.is_empty() {
                                 push_indent(out, indent, depth + 1);
                             }
-                            if !json_stringify_into(it, indent, depth + 1, visited, out)? {
+                            if !json_stringify_into(it, indent, depth + 1, &mut visited, out)? {
                                 out.push_str("null");
                             }
                         }
@@ -219,7 +222,7 @@ fn json_stringify_into(
                         }
                         json_quote_into(k, out);
                         out.push(':');
-                        if json_stringify_into(val, indent, depth + 1, visited, out)? {
+                        if json_stringify_into(val, indent, depth + 1, &mut visited, out)? {
                             count += 1;
                         } else {
                             out.truncate(entry_mark);
@@ -238,9 +241,7 @@ fn json_stringify_into(
                         Ok(true)
                     }
                 }
-            };
-            visited.pop();
-            res
+            }
         }
     }
 }
@@ -359,42 +360,39 @@ impl<'a> JsonParser<'a> {
             return Err(JsonError("JSON のネストが深すぎます".to_string()));
         }
         self.depth += 1;
-        let res = (|| {
-            self.expect(b'{')?;
-            let mut obj_data = ObjData::new(ObjKind::Plain);
-            self.skip_ws();
-            if self.peek() == Some(b'}') {
-                self.pos += 1;
-                return Ok(vm.alloc_obj(obj_data));
-            }
-            loop {
-                self.skip_ws();
-                let key = self.parse_string_rc()?;
-                self.skip_ws();
-                self.expect(b':')?;
-                let val = self.parse_value(vm)?;
-                obj_data.props.set_value(key, val);
-                self.skip_ws();
-                match self.peek() {
-                    Some(b',') => {
-                        self.pos += 1;
-                    }
-                    Some(b'}') => {
-                        self.pos += 1;
-                        break;
-                    }
-                    _ => {
-                        return Err(JsonError(format!(
-                            "',' か '}}' を期待しました（位置 {}）",
-                            self.pos
-                        )))
-                    }
+        let mut p = std::mem::DropGuard::new(self, |p| p.depth -= 1);
+        p.expect(b'{')?;
+        let mut obj_data = ObjData::new(ObjKind::Plain);
+        p.skip_ws();
+        if p.peek() == Some(b'}') {
+            p.pos += 1;
+            return Ok(vm.alloc_obj(obj_data));
+        }
+        loop {
+            p.skip_ws();
+            let key = p.parse_string_rc()?;
+            p.skip_ws();
+            p.expect(b':')?;
+            let val = p.parse_value(vm)?;
+            obj_data.props.set_value(key, val);
+            p.skip_ws();
+            match p.peek() {
+                Some(b',') => {
+                    p.pos += 1;
+                }
+                Some(b'}') => {
+                    p.pos += 1;
+                    break;
+                }
+                _ => {
+                    return Err(JsonError(format!(
+                        "',' か '}}' を期待しました（位置 {}）",
+                        p.pos
+                    )));
                 }
             }
-            Ok(vm.alloc_obj(obj_data))
-        })();
-        self.depth -= 1;
-        res
+        }
+        Ok(vm.alloc_obj(obj_data))
     }
 
     fn parse_array(&mut self, vm: &Vm) -> Result<Value, JsonError> {
@@ -402,38 +400,35 @@ impl<'a> JsonParser<'a> {
             return Err(JsonError("JSON のネストが深すぎます".to_string()));
         }
         self.depth += 1;
-        let res = (|| {
-            self.expect(b'[')?;
-            let mut items = Vec::new();
-            self.skip_ws();
-            if self.peek() == Some(b']') {
-                self.pos += 1;
-                return Ok(vm.alloc_array(items));
-            }
-            loop {
-                let v = self.parse_value(vm)?;
-                items.push(v);
-                self.skip_ws();
-                match self.peek() {
-                    Some(b',') => {
-                        self.pos += 1;
-                    }
-                    Some(b']') => {
-                        self.pos += 1;
-                        break;
-                    }
-                    _ => {
-                        return Err(JsonError(format!(
-                            "',' か ']' を期待しました（位置 {}）",
-                            self.pos
-                        )))
-                    }
+        let mut p = std::mem::DropGuard::new(self, |p| p.depth -= 1);
+        p.expect(b'[')?;
+        let mut items = Vec::new();
+        p.skip_ws();
+        if p.peek() == Some(b']') {
+            p.pos += 1;
+            return Ok(vm.alloc_array(items));
+        }
+        loop {
+            let v = p.parse_value(vm)?;
+            items.push(v);
+            p.skip_ws();
+            match p.peek() {
+                Some(b',') => {
+                    p.pos += 1;
+                }
+                Some(b']') => {
+                    p.pos += 1;
+                    break;
+                }
+                _ => {
+                    return Err(JsonError(format!(
+                        "',' か ']' を期待しました（位置 {}）",
+                        p.pos
+                    )));
                 }
             }
-            Ok(vm.alloc_array(items))
-        })();
-        self.depth -= 1;
-        res
+        }
+        Ok(vm.alloc_array(items))
     }
 
     fn parse_string_rc(&mut self) -> Result<Rc<str>, JsonError> {
@@ -516,10 +511,10 @@ impl<'a> JsonParser<'a> {
                 Some(_) => {
                     let chunk_start = self.pos;
                     self.pos += 1;
-                    while let Some(&b) = self.bytes.get(self.pos) {
-                        if b == b'"' || b == b'\\' {
-                            break;
-                        }
+                    while let Some(&b) = self.bytes.get(self.pos)
+                        && b != b'"'
+                        && b != b'\\'
+                    {
                         self.pos += 1;
                     }
                     out.push_str(&self.src[chunk_start..self.pos]);
@@ -539,16 +534,14 @@ impl<'a> JsonParser<'a> {
         };
         let mut int_acc: i64 = 0;
         let mut int_digits = 0usize;
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if b.is_ascii_digit() {
-                if int_digits < FAST_INT_MAX_DIGITS {
-                    int_acc = int_acc * 10 + (b - b'0') as i64;
-                }
-                int_digits += 1;
-                self.pos += 1;
-            } else {
-                break;
+        while let Some(&b) = self.bytes.get(self.pos)
+            && b.is_ascii_digit()
+        {
+            if int_digits < FAST_INT_MAX_DIGITS {
+                int_acc = int_acc * 10 + (b - b'0') as i64;
             }
+            int_digits += 1;
+            self.pos += 1;
         }
         let mut is_float = false;
         if self.peek() == Some(b'.') {

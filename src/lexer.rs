@@ -378,10 +378,9 @@ impl<'a> Lexer<'a> {
                     Some(b'/') => {
                         self.pos += 2;
                         self.col += 2;
-                        while let Some(&c) = bytes.get(self.pos) {
-                            if c == b'\n' {
-                                break;
-                            }
+                        while let Some(&c) = bytes.get(self.pos)
+                            && c != b'\n'
+                        {
                             self.bump_byte_or_utf8(c);
                         }
                     }
@@ -572,12 +571,10 @@ impl<'a> Lexer<'a> {
             if matches!(self.peek_byte(), Some(b'+' | b'-')) {
                 self.advance_ascii();
             }
-            while let Some(b) = self.peek_byte() {
-                if b.is_ascii_digit() {
-                    self.advance_ascii();
-                } else {
-                    break;
-                }
+            while let Some(b) = self.peek_byte()
+                && b.is_ascii_digit()
+            {
+                self.advance_ascii();
             }
         }
         let end = self.pos;
@@ -843,11 +840,7 @@ impl<'a> Lexer<'a> {
 
     #[inline]
     fn eq_or(&mut self, with_eq: Punct, plain: Punct) -> Punct {
-        if self.eat_byte(b'=') {
-            with_eq
-        } else {
-            plain
-        }
+        if self.eat_byte(b'=') { with_eq } else { plain }
     }
 
     #[inline]

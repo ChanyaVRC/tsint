@@ -13,9 +13,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use tsint::Interpreter;
 use tsint::value::Value;
 use tsint::vm::{HostPromise, PumpState};
-use tsint::Interpreter;
 
 #[path = "vm_common/mod.rs"]
 mod vm_common;

@@ -1,8 +1,8 @@
 //! AST → フラットな命令列 (`Inst`) コンパイラ。
 
+use super::RegexError;
 use super::charclass::CharClass;
 use super::parser::{Ast, LookaheadKind, QuantifierMode, WordBoundary};
-use super::RegexError;
 
 /// コンパイル後の正規表現命令数の上限（T-12: 巨大量指定子による OOM 防止）。
 const MAX_COMPILED_INSTS: usize = 100_000;

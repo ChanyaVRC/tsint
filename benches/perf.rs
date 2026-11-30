@@ -7,11 +7,11 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use tsint::Interpreter;
 use tsint::compiler;
 use tsint::parse_module;
 use tsint::value::Value;
 use tsint::vm::{HostPromise, PumpState};
-use tsint::Interpreter;
 
 // =====================================================================
 // Zero-dependency allocation counter wrapping `System`

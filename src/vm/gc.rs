@@ -6,7 +6,7 @@ use std::rc::{Rc, Weak};
 use crate::hash::{FastHashMap, FastHashSet};
 use crate::value::*;
 
-use super::{Frame, LocalSlot, MicrotaskJob, Vm, GC_MIN_THRESHOLD};
+use super::{Frame, GC_MIN_THRESHOLD, LocalSlot, MicrotaskJob, Vm};
 
 impl Vm {
     /// オブジェクトを GC 追跡リストに登録する。
@@ -255,10 +255,10 @@ impl Vm {
             }
             // 候補集合内部のみで完結している Boxed セルのみ中身への参照を差し引く
             for (orig_strong, in_cand, cell) in p3.cells.values() {
-                if *in_cand == *orig_strong {
-                    if let Ok(v) = cell.try_borrow() {
-                        gc_visit_value(&v, &mut sub_direct);
-                    }
+                if *in_cand == *orig_strong
+                    && let Ok(v) = cell.try_borrow()
+                {
+                    gc_visit_value(&v, &mut sub_direct);
                 }
             }
             // 候補集合内部のみで完結している raw_args のみ要素への参照を差し引く
@@ -283,11 +283,11 @@ impl Vm {
         while let Some(i) = ext_worklist.pop() {
             gc_visit_obj_outgoing(&candidates[i].1, &mut |target| {
                 let tptr = Rc::as_ptr(target) as usize;
-                if let Some(&j) = candidate_idx.get(&tptr) {
-                    if !externally_alive[j] {
-                        externally_alive[j] = true;
-                        ext_worklist.push(j);
-                    }
+                if let Some(&j) = candidate_idx.get(&tptr)
+                    && !externally_alive[j]
+                {
+                    externally_alive[j] = true;
+                    ext_worklist.push(j);
                 }
             });
         }
@@ -295,13 +295,13 @@ impl Vm {
         // ---- Phase 5: 完全に到達不能な循環ゴミの参照を切断して解放 ----
         let mut collected = 0usize;
         for (i, (_, rc)) in candidates.iter().enumerate() {
-            if !externally_alive[i] {
-                if let Ok(mut b) = rc.try_borrow_mut() {
-                    b.props.clear();
-                    b.proto = None;
-                    b.kind = ObjKind::Plain;
-                    collected += 1;
-                }
+            if !externally_alive[i]
+                && let Ok(mut b) = rc.try_borrow_mut()
+            {
+                b.props.clear();
+                b.proto = None;
+                b.kind = ObjKind::Plain;
+                collected += 1;
             }
         }
         drop(candidates);
@@ -448,10 +448,10 @@ fn gc_visit_cell(
     dedup: Option<&mut GcDedupState>,
     f: &mut impl FnMut(&ObjRef),
 ) {
-    if let Some(d) = dedup {
-        if !d.seen_cells.insert(Rc::as_ptr(cell) as usize) {
-            return;
-        }
+    if let Some(d) = dedup
+        && !d.seen_cells.insert(Rc::as_ptr(cell) as usize)
+    {
+        return;
     }
     if let Ok(v) = cell.try_borrow() {
         gc_visit_value(&v, f);
@@ -463,10 +463,10 @@ fn gc_visit_fn_upvalues(
     mut dedup: Option<&mut GcDedupState>,
     f: &mut impl FnMut(&ObjRef),
 ) {
-    if let Some(d) = dedup.as_deref_mut() {
-        if !d.seen_fns.insert(Rc::as_ptr(fo) as usize) {
-            return;
-        }
+    if let Some(d) = dedup.as_deref_mut()
+        && !d.seen_fns.insert(Rc::as_ptr(fo) as usize)
+    {
+        return;
     }
     for cell in fo.upvalues.iter() {
         gc_visit_cell(cell, dedup.as_deref_mut(), f);

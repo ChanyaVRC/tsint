@@ -1,7 +1,7 @@
 //! 正規表現パターンの AST と再帰下降パーサ。
 
-use super::charclass::{CharClass, ClassAtom};
 use super::RegexError;
+use super::charclass::{CharClass, ClassAtom};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum QuantifierMode {
@@ -148,10 +148,10 @@ impl Parser {
 
     fn parse_concat(&mut self) -> Result<Ast, RegexError> {
         let mut items = vec![];
-        while let Some(c) = self.peek() {
-            if c == '|' || c == ')' {
-                break;
-            }
+        while let Some(c) = self.peek()
+            && c != '|'
+            && c != ')'
+        {
             items.push(self.parse_repeat()?);
         }
         if items.is_empty() {
@@ -194,18 +194,17 @@ impl Parser {
             Some('{') => {
                 let save = self.pos;
                 self.pos += 1;
-                if let Some((min, max)) = self.try_parse_brace_body() {
-                    if self.eat('}') {
-                        if let Some(m) = max {
-                            if m < min {
-                                return Err(RegexError(
-                                    "量指定子の範囲が不正です（最小値が最大値を超えています）"
-                                        .to_string(),
-                                ));
-                            }
-                        }
-                        return Ok(Some((min, max)));
+                if let Some((min, max)) = self.try_parse_brace_body()
+                    && self.eat('}')
+                {
+                    if let Some(m) = max
+                        && m < min
+                    {
+                        return Err(RegexError(
+                            "量指定子の範囲が不正です（最小値が最大値を超えています）".to_string(),
+                        ));
                     }
+                    return Ok(Some((min, max)));
                 }
                 // `{` が量指定子として解釈できない場合、JS ではリテラル文字として扱う。
                 self.pos = save;
@@ -236,14 +235,12 @@ impl Parser {
         let start = self.pos;
         let mut val: u32 = 0;
         let mut any = false;
-        while let Some(c) = self.peek() {
-            if let Some(d) = c.to_digit(10) {
-                val = val.checked_mul(10)?.checked_add(d)?;
-                any = true;
-                self.pos += 1;
-            } else {
-                break;
-            }
+        while let Some(c) = self.peek()
+            && let Some(d) = c.to_digit(10)
+        {
+            val = val.checked_mul(10)?.checked_add(d)?;
+            any = true;
+            self.pos += 1;
         }
         if any {
             Some(val)
@@ -289,9 +286,8 @@ impl Parser {
             ));
         }
         self.depth += 1;
-        let res = self.parse_group_inner();
-        self.depth -= 1;
-        res
+        let mut p = std::mem::DropGuard::new(self, |p| p.depth -= 1);
+        p.parse_group_inner()
     }
 
     fn parse_group_inner(&mut self) -> Result<Ast, RegexError> {
@@ -350,10 +346,9 @@ impl Parser {
     fn parse_unicode_escape(&mut self) -> Result<char, RegexError> {
         if self.eat('{') {
             let mut s = String::new();
-            while let Some(c) = self.peek() {
-                if c == '}' {
-                    break;
-                }
+            while let Some(c) = self.peek()
+                && c != '}'
+            {
                 s.push(c);
                 self.pos += 1;
             }
@@ -403,25 +398,23 @@ impl Parser {
             'k' => {
                 return Err(RegexError(
                     "名前付き後方参照 \\k<...> は未対応です".to_string(),
-                ))
+                ));
             }
             'p' | 'P' => {
                 return Err(RegexError(
                     "Unicode プロパティエスケープ \\p{...} / \\P{...} は未対応です".to_string(),
-                ))
+                ));
             }
             '0' if !matches!(self.peek(), Some(d) if d.is_ascii_digit()) => Ast::Char('\0'),
             c if c.is_ascii_digit() => {
                 let mut n: usize = (c as u8 - b'0') as usize;
-                while let Some(d) = self.peek() {
-                    if d.is_ascii_digit() {
-                        n = n
-                            .saturating_mul(10)
-                            .saturating_add((d as u8 - b'0') as usize);
-                        self.pos += 1;
-                    } else {
-                        break;
-                    }
+                while let Some(d) = self.peek()
+                    && d.is_ascii_digit()
+                {
+                    n = n
+                        .saturating_mul(10)
+                        .saturating_add((d as u8 - b'0') as usize);
+                    self.pos += 1;
                 }
                 if n == 0 || n > self.total_captures {
                     return Err(RegexError(format!(
@@ -461,7 +454,7 @@ impl Parser {
                 None => {
                     return Err(RegexError(
                         "文字クラス '[' が閉じられていません".to_string(),
-                    ))
+                    ));
                 }
                 Some(']') => {
                     self.pos += 1;
@@ -492,7 +485,7 @@ impl Parser {
                         return Err(RegexError(
                             "文字クラスの範囲指定にショートハンド（\\d 等）は使えません"
                                 .to_string(),
-                        ))
+                        ));
                     }
                 },
                 Some(c) => {

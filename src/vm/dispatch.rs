@@ -7,10 +7,10 @@ use crate::bytecode::*;
 use crate::value::*;
 
 use super::ops::{
-    array_values, js_add, js_compare, loose_eq, to_int32, to_number, to_property_key_string,
-    to_string_into, to_uint32, with_str_buf_rc,
+    array_values, js_add, js_compare, loose_eq, to_int32, to_number, to_property_key_rc,
+    to_property_key_string, to_string_into, to_uint32, with_property_key_str, with_str_buf_rc,
 };
-use super::{ascii_char_rc, LocalSlot, RunOutcome, Vm, MAX_ARRAY_LEN};
+use super::{LocalSlot, MAX_ARRAY_LEN, RunOutcome, Vm, ascii_char_rc};
 
 /// `IncLocal`/`DecLocal` 共通のインプレース加減算。未初期化（TDZ）なら `false` を返す。
 #[inline]
@@ -342,15 +342,15 @@ impl Vm {
                                     if is_valid_array_index(*num) =>
                                 {
                                     let b = o.borrow();
-                                    if b.props.is_empty() {
-                                        if let ObjKind::Array(items) = &b.kind {
-                                            hit = Some(
-                                                items
-                                                    .get(*num as usize)
-                                                    .cloned()
-                                                    .unwrap_or(Value::Undefined),
-                                            );
-                                        }
+                                    if b.props.is_empty()
+                                        && let ObjKind::Array(items) = &b.kind
+                                    {
+                                        hit = Some(
+                                            items
+                                                .get(*num as usize)
+                                                .cloned()
+                                                .unwrap_or(Value::Undefined),
+                                        );
                                     }
                                 }
                                 (Value::Str(s), Value::Number(num))
@@ -399,14 +399,14 @@ impl Vm {
                                     let idx = *num as usize;
                                     if idx < MAX_ARRAY_LEN {
                                         let mut b = o.borrow_mut();
-                                        if b.props.is_empty() {
-                                            if let ObjKind::Array(items) = &mut b.kind {
-                                                if idx >= items.len() {
-                                                    items.resize(idx + 1, Value::Undefined);
-                                                }
-                                                items[idx] = frame.stack[n - 1].clone();
-                                                done = true;
+                                        if b.props.is_empty()
+                                            && let ObjKind::Array(items) = &mut b.kind
+                                        {
+                                            if idx >= items.len() {
+                                                items.resize(idx + 1, Value::Undefined);
                                             }
+                                            items[idx] = frame.stack[n - 1].clone();
+                                            done = true;
                                         }
                                     }
                                 }
@@ -616,10 +616,10 @@ impl Vm {
                         }
                         OpCode::ArrayPush => {
                             let v = pop_v!();
-                            if let Some(Value::Object(o)) = frame.stack.last() {
-                                if let ObjKind::Array(items) = &mut o.borrow_mut().kind {
-                                    items.push(v);
-                                }
+                            if let Some(Value::Object(o)) = frame.stack.last()
+                                && let ObjKind::Array(items) = &mut o.borrow_mut().kind
+                            {
+                                items.push(v);
                             }
                         }
                         OpCode::ObjectSetProp(cidx) | OpCode::ObjectSetMethod(cidx) => {
@@ -633,10 +633,7 @@ impl Vm {
                             let v = pop_v!();
                             let key = pop_v!();
                             if let Some(Value::Object(o)) = frame.stack.last() {
-                                let name: Rc<str> = match &key {
-                                    Value::Str(s) => s.clone(),
-                                    other => Rc::from(to_property_key_string(other).as_str()),
-                                };
+                                let name = to_property_key_rc(&key);
                                 o.borrow_mut().props.set_value(name, v);
                             }
                         }
@@ -653,10 +650,7 @@ impl Vm {
                             let f = pop_v!();
                             let key = pop_v!();
                             if let Some(Value::Object(o)) = frame.stack.last() {
-                                let name: Rc<str> = match &key {
-                                    Value::Str(s) => s.clone(),
-                                    other => Rc::from(to_property_key_string(other).as_str()),
-                                };
+                                let name = to_property_key_rc(&key);
                                 o.borrow_mut().props.define_accessor(name, is_get, f);
                             }
                         }
@@ -704,20 +698,19 @@ impl Vm {
             OpCode::Return => {
                 let mut popped = self.frames.pop().unwrap();
                 let v = popped.stack.pop().expect("オペランドスタックが空です");
-                if self.frames.is_empty() && popped.chunk.is_module {
-                    if let Some(owner) = &self.current_owner_promise {
-                        let owner_ptr = Rc::as_ptr(owner) as usize;
-                        if self.awaited_module_owners.contains(&owner_ptr) {
-                            let exports = popped
-                                .chunk
-                                .exports
-                                .iter()
-                                .map(|(name, slot)| {
-                                    (name.clone(), popped.locals[*slot as usize].get())
-                                })
-                                .collect();
-                            self.pending_module_exports.insert(owner_ptr, exports);
-                        }
+                if self.frames.is_empty()
+                    && popped.chunk.is_module
+                    && let Some(owner) = &self.current_owner_promise
+                {
+                    let owner_ptr = Rc::as_ptr(owner) as usize;
+                    if self.awaited_module_owners.contains(&owner_ptr) {
+                        let exports = popped
+                            .chunk
+                            .exports
+                            .iter()
+                            .map(|(name, slot)| (name.clone(), popped.locals[*slot as usize].get()))
+                            .collect();
+                        self.pending_module_exports.insert(owner_ptr, exports);
                     }
                 }
                 self.release_frame(popped);
@@ -828,13 +821,7 @@ impl Vm {
             OpCode::DeleteIndex => {
                 let key = self.pop();
                 let obj = self.pop();
-                let ok = match &key {
-                    Value::Str(s) => self.delete_prop(&obj, s),
-                    other => {
-                        let name = to_property_key_string(other);
-                        self.delete_prop(&obj, &name)
-                    }
-                };
+                let ok = with_property_key_str(&key, |name| self.delete_prop(&obj, name));
                 self.push(Value::Bool(ok));
                 Ok(None)
             }
@@ -850,13 +837,7 @@ impl Vm {
                 let obj = self.pop();
                 let key = self.pop();
                 if let Value::Object(o) = &obj {
-                    let has = match &key {
-                        Value::Str(s) => self.has_prop(o, s),
-                        other => {
-                            let name = to_property_key_string(other);
-                            self.has_prop(o, &name)
-                        }
-                    };
+                    let has = with_property_key_str(&key, |name| self.has_prop(o, name));
                     self.push(Value::Bool(has));
                     Ok(None)
                 } else {
@@ -939,10 +920,10 @@ impl Vm {
                 let src = self.pop();
                 self.materialize_iter_array(&src).map(|items| {
                     let arr = self.top().clone();
-                    if let Value::Object(o) = &arr {
-                        if let ObjKind::Array(dst) = &mut o.borrow_mut().kind {
-                            dst.extend(items);
-                        }
+                    if let Value::Object(o) = &arr
+                        && let ObjKind::Array(dst) = &mut o.borrow_mut().kind
+                    {
+                        dst.extend(items);
                     }
                     None
                 })
@@ -974,8 +955,9 @@ impl Vm {
                         db.props.set_value(k, v);
                     }
                     if let Some(items) = arr_items {
+                        let mut buf = std::fmt::NumBuffer::new();
                         for (i, it) in items.into_iter().enumerate() {
-                            db.props.set_value(Rc::from(i.to_string().as_str()), it);
+                            db.props.set_value(Rc::from(i.format_into(&mut buf)), it);
                         }
                     }
                 }

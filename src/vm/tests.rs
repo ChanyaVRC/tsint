@@ -1,5 +1,7 @@
+use std::assert_matches;
+
 use super::*;
-use crate::{compiler, parse_module, Interpreter};
+use crate::{Interpreter, compiler, parse_module};
 
 fn compile(src: &str) -> Rc<Chunk> {
     let m = parse_module(src, "<test>").unwrap();
@@ -78,10 +80,7 @@ fn uncaptured_locals_stay_direct_and_only_captured_slots_are_boxed() {
 
     let mut interp = Interpreter::new();
     let exports = run_exports(&mut interp, src);
-    match export_val(&exports, "result") {
-        Value::Number(n) => assert_eq!(n, 58.0),
-        other => panic!("expected 58, got {other:?}"),
-    }
+    assert_matches!(export_val(&exports, "result"), Value::Number(n) if n == 58.0);
 }
 
 #[test]
@@ -135,14 +134,8 @@ fn uncaptured_for_let_loop_is_direct_and_captured_for_let_preserves_per_iter_bin
 
     let mut interp = Interpreter::new();
     let exports = run_exports(&mut interp, src);
-    match export_val(&exports, "sum") {
-        Value::Number(n) => assert_eq!(n, 4950.0),
-        other => panic!("expected 4950, got {other:?}"),
-    }
-    match export_val(&exports, "captured") {
-        Value::Str(s) => assert_eq!(&*s, "0,1,2,3,4"),
-        other => panic!("expected '0,1,2,3,4', got {other:?}"),
-    }
+    assert_matches!(export_val(&exports, "sum"), Value::Number(n) if n == 4950.0);
+    assert_matches!(export_val(&exports, "captured"), Value::Str(s) if &*s == "0,1,2,3,4");
 }
 
 #[test]
@@ -174,14 +167,8 @@ fn nested_upvalues_and_arrow_captured_this_work_with_mixed_slots() {
     "#;
     let mut interp = Interpreter::new();
     let exports = run_exports(&mut interp, src);
-    match export_val(&exports, "res") {
-        Value::Str(s) => assert_eq!(&*s, "11,12,100"),
-        other => panic!("unexpected res: {other:?}"),
-    }
-    match export_val(&exports, "thisRes") {
-        Value::Number(n) => assert_eq!(n, 50.0),
-        other => panic!("unexpected thisRes: {other:?}"),
-    }
+    assert_matches!(export_val(&exports, "res"), Value::Str(s) if &*s == "11,12,100");
+    assert_matches!(export_val(&exports, "thisRes"), Value::Number(n) if n == 50.0);
 }
 
 // =================================================================
@@ -258,10 +245,7 @@ fn gc_reclaims_self_referencing_and_mutually_recursive_closures() {
     "#;
     interp.vm().set_gc_threshold(100_000);
     let exports = run_exports(&mut interp, src);
-    match export_val(&exports, "total") {
-        Value::Number(n) => assert_eq!(n, 400.0),
-        other => panic!("expected 400, got {other:?}"),
-    }
+    assert_matches!(export_val(&exports, "total"), Value::Number(n) if n == 400.0);
 
     let before = interp.vm().live_tracked_objects();
     assert!(
@@ -373,8 +357,8 @@ fn gc_preserves_cyclic_objects_held_by_external_rust_value() {
     let b_val = interp.vm().get_prop(&held, "b").unwrap();
     let tag_b = interp.vm().get_prop(&b_val, "tag").unwrap();
     let back_a = interp.vm().get_prop(&b_val, "a").unwrap();
-    assert!(matches!(tag_a, Value::Str(ref s) if &**s == "keep-a"));
-    assert!(matches!(tag_b, Value::Str(ref s) if &**s == "keep-b"));
+    assert_matches!(tag_a, Value::Str(s) if &*s == "keep-a");
+    assert_matches!(tag_b, Value::Str(s) if &*s == "keep-b");
     assert!(strict_eq(&back_a, &held));
 
     drop(back_a);
@@ -449,7 +433,7 @@ fn gc_preserves_suspended_async_task_waiting_on_external_host_promise() {
         .resolve(interp2.vm(), Value::Number(35.0));
     assert_eq!(interp2.run_event_loop(), PumpState::Idle);
     let res = interp2.vm().get_prop(&box_obj, "result").unwrap();
-    assert!(matches!(res, Value::Number(n) if n == 42.0), "got {res:?}");
+    assert_matches!(res, Value::Number(n) if n == 42.0);
 }
 
 #[test]
@@ -490,7 +474,7 @@ fn vm_drop_reclaims_cycles_and_preserves_external_values() {
     let obj = held_external.as_object().expect("kept is still an object");
     assert!(matches!(
         obj.borrow().props.get("tag"),
-        Some(PropSlot::Value(Value::Str(ref s))) if &**s == "alive"
+        Some(PropSlot::Value(Value::Str(s))) if &**s == "alive"
     ));
     // テスト終了時に循環参照を明示的に切断してリークを残さない。
     obj.borrow_mut().props.clear();

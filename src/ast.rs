@@ -351,17 +351,15 @@ impl Stmt {
                 }
             }
             StmtKind::Labeled { body, .. } => f(body),
-            StmtKind::FunctionDecl(func) => {
-                if let Some(b) = &func.body {
-                    b.iter().for_each(&mut *f);
-                }
+            StmtKind::FunctionDecl(func) if let Some(b) = &func.body => {
+                b.iter().for_each(&mut *f);
             }
             StmtKind::ClassDecl(c) => {
                 for m in &c.members {
-                    if let Some(func) = &m.function {
-                        if let Some(b) = &func.body {
-                            b.iter().for_each(&mut *f);
-                        }
+                    if let Some(func) = &m.function
+                        && let Some(b) = &func.body
+                    {
+                        b.iter().for_each(&mut *f);
                     }
                 }
             }

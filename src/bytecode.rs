@@ -440,12 +440,11 @@ impl Chunk {
 
     #[inline]
     pub(crate) fn set_ic_hint(&self, ip: usize, idx: usize) {
-        if idx < IC_UNSET as usize {
-            if let Some(slot) = self.ic_slots.get(ip) {
-                if slot.get() as usize != idx {
-                    slot.set(idx as u16);
-                }
-            }
+        if idx < IC_UNSET as usize
+            && let Some(slot) = self.ic_slots.get(ip)
+            && slot.get() as usize != idx
+        {
+            slot.set(idx as u16);
         }
     }
 }

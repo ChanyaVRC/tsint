@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use super::{arg, arg_ref, lookup_method, native, set_props};
 use crate::value::*;
-use crate::vm::{is_callable, Vm};
+use crate::vm::{Vm, is_callable};
 
 const PROMISE_METHODS: &[(&str, usize)] = &[("then", 2), ("catch", 1), ("finally", 1)];
 
@@ -33,10 +33,10 @@ pub(super) fn install_promise(vm: &mut Vm) {
                 settle_guarded_fn(vm, promise_obj.clone(), called.clone(), SettleMode::Resolve);
             let reject_fn =
                 settle_guarded_fn(vm, promise_obj.clone(), called.clone(), SettleMode::Reject);
-            if let Err(e) = vm.call_value(executor, Value::Undefined, &[resolve_fn, reject_fn]) {
-                if !called.replace(true) {
-                    vm.settle_promise(promise_obj, Err(e));
-                }
+            if let Err(e) = vm.call_value(executor, Value::Undefined, &[resolve_fn, reject_fn])
+                && !called.replace(true)
+            {
+                vm.settle_promise(promise_obj, Err(e));
             }
             Ok(promise_val)
         }),
@@ -44,10 +44,10 @@ pub(super) fn install_promise(vm: &mut Vm) {
 
     let resolve = native("resolve", 1, |vm, _this, args| {
         let v = arg(args, 0);
-        if let Value::Object(o) = &v {
-            if matches!(o.borrow().kind, ObjKind::Promise(_)) {
-                return Ok(v);
-            }
+        if let Value::Object(o) = &v
+            && matches!(o.borrow().kind, ObjKind::Promise(_))
+        {
+            return Ok(v);
         }
         let p = vm.coerce_to_promise(v);
         Ok(Value::Object(p))
@@ -101,11 +101,11 @@ pub(super) fn install_promise(vm: &mut Vm) {
                     results_c.borrow_mut()[i] = arg(args, 0);
                     let rem = remaining_c.get().saturating_sub(1);
                     remaining_c.set(rem);
-                    if rem == 0 {
-                        if let Some(target) = result_weak.upgrade() {
-                            let arr = vm.alloc_array(std::mem::take(&mut *results_c.borrow_mut()));
-                            vm.resolve_promise(target, arr);
-                        }
+                    if rem == 0
+                        && let Some(target) = result_weak.upgrade()
+                    {
+                        let arr = vm.alloc_array(std::mem::take(&mut *results_c.borrow_mut()));
+                        vm.resolve_promise(target, arr);
                     }
                     Ok(Value::Undefined)
                 }),
@@ -193,11 +193,7 @@ fn finally_wrapper(vm: &Vm, cb: &Value, reject: bool) -> Value {
                 if let Some(c) = weak.upgrade() {
                     vm.call_value(Value::Object(c), Value::Undefined, &[])?;
                 }
-                if reject {
-                    Err(v)
-                } else {
-                    Ok(v)
-                }
+                if reject { Err(v) } else { Ok(v) }
             }),
         )
     } else {
@@ -205,11 +201,7 @@ fn finally_wrapper(vm: &Vm, cb: &Value, reject: bool) -> Value {
         native("", 1, move |vm, _this, args| {
             let v = arg(args, 0);
             vm.call_value(cb_c.clone(), Value::Undefined, &[])?;
-            if reject {
-                Err(v)
-            } else {
-                Ok(v)
-            }
+            if reject { Err(v) } else { Ok(v) }
         })
     }
 }

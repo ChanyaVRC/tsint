@@ -134,10 +134,10 @@ impl CharClass {
                         has_non_ascii = true;
                         if ignore_case {
                             // 例: K (U+212A Kelvin sign) が ASCII 'k' と一致するケースへの保険
-                            if let Some(lo) = x.to_lowercase().next() {
-                                if (lo as u32) < 128 {
-                                    set_ascii_bit(&mut bits, lo as u8, true);
-                                }
+                            if let Some(lo) = x.to_lowercase().next()
+                                && (lo as u32) < 128
+                            {
+                                set_ascii_bit(&mut bits, lo as u8, true);
                             }
                         }
                     }

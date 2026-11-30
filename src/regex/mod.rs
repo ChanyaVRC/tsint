@@ -52,8 +52,8 @@ use std::rc::Rc;
 
 use charclass::CharClass;
 use compiler::{AtomMatcher, Compiler, Inst};
-use engine::{BacktrackFrame, Exec, Saved, Trail, DEFAULT_MAX_DEPTH, DEFAULT_MAX_STEPS};
-use parser::{count_capturing_groups, Parser};
+use engine::{BacktrackFrame, DEFAULT_MAX_DEPTH, DEFAULT_MAX_STEPS, Exec, Saved, Trail};
+use parser::{Parser, count_capturing_groups};
 
 /// 正規表現のコンパイルまたは実行時に発生するエラー。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,7 +144,7 @@ impl Regex {
                 other => {
                     return Err(RegexError(format!(
                         "未対応の正規表現フラグ '{other}' です（tsint T4 が対応するのは g i m s u のみ）"
-                    )))
+                    )));
                 }
             };
             if *dup {

@@ -6,8 +6,8 @@ use std::rc::Rc;
 use super::{arg, arg_ref, define_props_obj, native, set_props, value_as_cow_str};
 use crate::value::*;
 use crate::vm::{
-    is_internal_prop_key, own_enumerable_keys, to_int32, to_number, to_string_into, Vm,
-    MAX_ARRAY_LEN,
+    MAX_ARRAY_LEN, Vm, is_internal_prop_key, own_enumerable_keys, to_int32, to_number,
+    to_string_into,
 };
 
 // =====================================================================
@@ -119,11 +119,19 @@ fn own_enumerable_entries(vm: &Vm, v: &Value) -> Vec<Value> {
         Value::Object(o) => {
             let b = o.borrow();
             match &b.kind {
-                ObjKind::Array(items) => items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, val)| vm.alloc_array(vec![Value::str(i.to_string()), val.clone()]))
-                    .collect(),
+                ObjKind::Array(items) => {
+                    let mut buf = std::fmt::NumBuffer::new();
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, val)| {
+                            vm.alloc_array(vec![
+                                Value::Str(Rc::from(i.format_into(&mut buf))),
+                                val.clone(),
+                            ])
+                        })
+                        .collect()
+                }
                 _ => b
                     .props
                     .iter()
@@ -359,19 +367,19 @@ pub(super) fn install_globals_misc(vm: &mut Vm) {
         1,
         BuiltinCtorTag::Array,
         Rc::new(|vm, _this, args| {
-            if args.len() == 1 {
-                if let Value::Number(n) = args[0] {
-                    if !n.is_finite() || n < 0.0 || n.fract() != 0.0 || n > (u32::MAX as f64) {
-                        return Err(vm.range_error("Invalid array length"));
-                    }
-                    let len = n as usize;
-                    if len > MAX_ARRAY_LEN {
-                        return Err(vm.range_error(format!(
-                            "Invalid array length: 上限 ({MAX_ARRAY_LEN}) を超えています"
-                        )));
-                    }
-                    return Ok(vm.alloc_array(vec![Value::Undefined; len]));
+            if args.len() == 1
+                && let Value::Number(n) = args[0]
+            {
+                if !n.is_finite() || n < 0.0 || n.fract() != 0.0 || n > (u32::MAX as f64) {
+                    return Err(vm.range_error("Invalid array length"));
                 }
+                let len = n as usize;
+                if len > MAX_ARRAY_LEN {
+                    return Err(vm.range_error(format!(
+                        "Invalid array length: 上限 ({MAX_ARRAY_LEN}) を超えています"
+                    )));
+                }
+                return Ok(vm.alloc_array(vec![Value::Undefined; len]));
             }
             Ok(vm.alloc_array(args.to_vec()))
         }),
@@ -440,10 +448,10 @@ pub(super) fn install_errors(vm: &mut Vm) {
 // =====================================================================
 
 fn date_time_ms(this: &Value) -> f64 {
-    if let Value::Object(o) = this {
-        if let Some(PropSlot::Value(Value::Number(n))) = o.borrow().props.get("%time") {
-            return *n;
-        }
+    if let Value::Object(o) = this
+        && let Some(PropSlot::Value(Value::Number(n))) = o.borrow().props.get("%time")
+    {
+        return *n;
     }
     0.0
 }

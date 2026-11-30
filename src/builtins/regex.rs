@@ -5,7 +5,7 @@ use std::rc::Rc;
 use super::{lookup_method, slice_to_val, value_as_cow_str, with_chars_buf, with_regex_scratch};
 use crate::regex::RegexScratch;
 use crate::value::*;
-use crate::vm::{is_callable, to_number, with_str_buf_rc, Vm};
+use crate::vm::{Vm, is_callable, to_number, with_str_buf_rc};
 
 const REGEX_METHODS: &[(&str, usize)] = &[("test", 1), ("exec", 1), ("toString", 0)];
 
@@ -19,10 +19,10 @@ thread_local! {
 /// `Value` が `ObjKind::Regex` であればコンパイル済み正規表現の `Rc` を返す。
 #[inline]
 pub(super) fn as_regex(v: &Value) -> Option<Rc<crate::regex::Regex>> {
-    if let Value::Object(o) = v {
-        if let ObjKind::Regex(r) = &o.borrow().kind {
-            return Some(r.clone());
-        }
+    if let Value::Object(o) = v
+        && let ObjKind::Regex(r) = &o.borrow().kind
+    {
+        return Some(r.clone());
     }
     None
 }
@@ -364,11 +364,7 @@ pub(super) fn string_replace(
 /// ゼロ幅一致時に無限ループを避けつつ次の検索開始位置を返す。
 #[inline]
 pub(super) fn next_search_pos(start: usize, end: usize) -> usize {
-    if end == start {
-        end + 1
-    } else {
-        end
-    }
+    if end == start { end + 1 } else { end }
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -1,7 +1,8 @@
 [package]
 name = "tsint"
 version = "0.2.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.100"
 description = "完全自作・ゼロ依存の TypeScript インタプリタ（バイトコード VM / Promise・async-await / 正規表現 / ES モジュール対応）。"
 license = "MIT"
 repository = "https://github.com/ChanyaVRC/tsint"

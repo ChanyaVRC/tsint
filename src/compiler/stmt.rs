@@ -7,7 +7,7 @@ use crate::bytecode::*;
 
 use super::expr::expr_contains_closure;
 use super::pattern::pattern_names;
-use super::{err, CResult, Compiler, Ctrl};
+use super::{CResult, Compiler, Ctrl, err};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JumpControl {
@@ -54,74 +54,70 @@ impl Compiler {
 
     fn hoist_vars_in_stmt(&mut self, s: &Stmt) -> CResult<()> {
         let line = s.span.start.line;
-        self.enter_depth(line)?;
-        let res = (|| -> CResult<()> {
-            match &s.kind {
-                StmtKind::VarDecl {
-                    kind: VarKind::Var,
-                    decls,
-                } => self.hoist_var_decls(decls, line)?,
-                StmtKind::Block(stmts) | StmtKind::TsModule { body: stmts, .. } => {
-                    for st in stmts {
-                        self.hoist_vars_in_stmt(st)?;
-                    }
+        let mut c = self.depth_guard(line)?;
+        match &s.kind {
+            StmtKind::VarDecl {
+                kind: VarKind::Var,
+                decls,
+            } => c.hoist_var_decls(decls, line)?,
+            StmtKind::Block(stmts) | StmtKind::TsModule { body: stmts, .. } => {
+                for st in stmts {
+                    c.hoist_vars_in_stmt(st)?;
                 }
-                StmtKind::If { cons, alt, .. } => {
-                    self.hoist_vars_in_stmt(cons)?;
-                    if let Some(a) = alt {
-                        self.hoist_vars_in_stmt(a)?;
-                    }
-                }
-                StmtKind::While { body, .. }
-                | StmtKind::DoWhile { body, .. }
-                | StmtKind::Labeled { body, .. } => self.hoist_vars_in_stmt(body)?,
-                StmtKind::For { init, body, .. } => {
-                    if let Some(init) = init {
-                        if let ForInit::VarDecl(VarKind::Var, decls) = init.as_ref() {
-                            self.hoist_var_decls(decls, line)?;
-                        }
-                    }
-                    self.hoist_vars_in_stmt(body)?;
-                }
-                StmtKind::ForIn { left, body, .. } => {
-                    if let ForInit::VarDecl(VarKind::Var, decls) = left.as_ref() {
-                        self.hoist_var_decls(decls, line)?;
-                    }
-                    self.hoist_vars_in_stmt(body)?;
-                }
-                StmtKind::Switch { cases, .. } => {
-                    for c in cases {
-                        for st in &c.body {
-                            self.hoist_vars_in_stmt(st)?;
-                        }
-                    }
-                }
-                StmtKind::Try {
-                    block,
-                    handler,
-                    finalizer,
-                } => {
-                    for st in block {
-                        self.hoist_vars_in_stmt(st)?;
-                    }
-                    if let Some(h) = handler {
-                        for st in &h.body {
-                            self.hoist_vars_in_stmt(st)?;
-                        }
-                    }
-                    if let Some(fin) = finalizer {
-                        for st in fin {
-                            self.hoist_vars_in_stmt(st)?;
-                        }
-                    }
-                }
-                StmtKind::ExportDecl(inner) => self.hoist_vars_in_stmt(inner)?,
-                _ => {}
             }
-            Ok(())
-        })();
-        self.leave_depth();
-        res
+            StmtKind::If { cons, alt, .. } => {
+                c.hoist_vars_in_stmt(cons)?;
+                if let Some(a) = alt {
+                    c.hoist_vars_in_stmt(a)?;
+                }
+            }
+            StmtKind::While { body, .. }
+            | StmtKind::DoWhile { body, .. }
+            | StmtKind::Labeled { body, .. } => c.hoist_vars_in_stmt(body)?,
+            StmtKind::For { init, body, .. } => {
+                if let Some(init) = init
+                    && let ForInit::VarDecl(VarKind::Var, decls) = init.as_ref()
+                {
+                    c.hoist_var_decls(decls, line)?;
+                }
+                c.hoist_vars_in_stmt(body)?;
+            }
+            StmtKind::ForIn { left, body, .. } => {
+                if let ForInit::VarDecl(VarKind::Var, decls) = left.as_ref() {
+                    c.hoist_var_decls(decls, line)?;
+                }
+                c.hoist_vars_in_stmt(body)?;
+            }
+            StmtKind::Switch { cases, .. } => {
+                for case in cases {
+                    for st in &case.body {
+                        c.hoist_vars_in_stmt(st)?;
+                    }
+                }
+            }
+            StmtKind::Try {
+                block,
+                handler,
+                finalizer,
+            } => {
+                for st in block {
+                    c.hoist_vars_in_stmt(st)?;
+                }
+                if let Some(h) = handler {
+                    for st in &h.body {
+                        c.hoist_vars_in_stmt(st)?;
+                    }
+                }
+                if let Some(fin) = finalizer {
+                    for st in fin {
+                        c.hoist_vars_in_stmt(st)?;
+                    }
+                }
+            }
+            StmtKind::ExportDecl(inner) => c.hoist_vars_in_stmt(inner)?,
+            _ => {}
+        }
+        Ok(())
     }
 
     /// 文リストの巻き上げ（1st: 名前予約, 2nd: ループ内 FreshLocal, 3rd: 関数宣言初期化, 4th: 文コンパイル）。
@@ -141,10 +137,10 @@ impl Compiler {
             if let StmtKind::FunctionDecl(f) = &s.kind {
                 self.compile_function_decl_value(f, s.span.start.line)?;
             }
-            if let StmtKind::ExportDecl(inner) = &s.kind {
-                if let StmtKind::FunctionDecl(f) = &inner.kind {
-                    self.compile_function_decl_value(f, s.span.start.line)?;
-                }
+            if let StmtKind::ExportDecl(inner) = &s.kind
+                && let StmtKind::FunctionDecl(f) = &inner.kind
+            {
+                self.compile_function_decl_value(f, s.span.start.line)?;
             }
         }
         for s in stmts {
@@ -171,17 +167,13 @@ impl Compiler {
                     }
                 }
             }
-            StmtKind::FunctionDecl(f) => {
-                if let Some(name) = &f.name {
-                    let slot = self.declare_local(name, line)?;
-                    hoisted_slots.push((slot, line));
-                }
+            StmtKind::FunctionDecl(f) if let Some(name) = &f.name => {
+                let slot = self.declare_local(name, line)?;
+                hoisted_slots.push((slot, line));
             }
-            StmtKind::ClassDecl(c) => {
-                if let Some(name) = &c.name {
-                    let slot = self.declare_local(name, line)?;
-                    hoisted_slots.push((slot, line));
-                }
+            StmtKind::ClassDecl(c) if let Some(name) = &c.name => {
+                let slot = self.declare_local(name, line)?;
+                hoisted_slots.push((slot, line));
             }
             StmtKind::ExportDecl(inner) => self.hoist_stmt_names(inner, hoisted_slots)?,
             StmtKind::ExportDefault(_) => {
@@ -195,10 +187,7 @@ impl Compiler {
 
     pub(super) fn compile_stmt(&mut self, s: &Stmt) -> CResult<()> {
         let line = s.span.start.line;
-        self.enter_depth(line)?;
-        let res = self.compile_stmt_inner(s, line);
-        self.leave_depth();
-        res
+        self.depth_guard(line)?.compile_stmt_inner(s, line)
     }
 
     fn compile_stmt_inner(&mut self, s: &Stmt, line: u32) -> CResult<()> {

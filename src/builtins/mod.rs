@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use crate::regex::RegexScratch;
 use crate::value::Value;
-use crate::vm::{to_number, to_string_basic, KindTag, Vm};
+use crate::vm::{KindTag, Vm, to_number, to_string_basic};
 
 pub use string::string_get_prop;
 
@@ -120,11 +120,7 @@ pub(super) fn norm_index(v: Option<&Value>, default: i64, len: i64) -> i64 {
         Some(x) => {
             let n = to_number(x);
             let n = if n.is_nan() { 0i64 } else { n as i64 };
-            if n < 0 {
-                (len + n).max(0)
-            } else {
-                n.min(len)
-            }
+            if n < 0 { (len + n).max(0) } else { n.min(len) }
         }
     }
 }

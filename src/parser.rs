@@ -107,17 +107,14 @@ impl Parser {
     }
 
     #[inline]
-    fn enter_depth(&mut self) -> PResult<()> {
+    fn depth_guard<'a>(
+        &'a mut self,
+    ) -> PResult<std::mem::DropGuard<&'a mut Self, impl FnOnce(&'a mut Self) + use<'a>>> {
         if self.depth >= MAX_PARSE_DEPTH {
             return Err(self.err("構文のネストが深すぎます"));
         }
         self.depth += 1;
-        Ok(())
-    }
-
-    #[inline]
-    fn leave_depth(&mut self) {
-        self.depth -= 1;
+        Ok(std::mem::DropGuard::new(self, |p| p.depth -= 1))
     }
 
     fn fresh_id(&mut self) -> NodeId {

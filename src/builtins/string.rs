@@ -11,7 +11,7 @@ use super::{
     lookup_method, norm_index, slice_to_val, value_as_cow_str, with_chars_buf, with_regex_scratch,
 };
 use crate::value::*;
-use crate::vm::{ascii_char_rc, to_number, to_string_basic, with_str_buf_rc, Vm, MAX_STRING_BYTES};
+use crate::vm::{MAX_STRING_BYTES, Vm, ascii_char_rc, to_number, to_string_basic, with_str_buf_rc};
 
 const STRING_METHODS: &[(&str, usize)] = &[
     ("slice", 2),
@@ -174,11 +174,11 @@ pub(super) fn call_string_method(
                     out.truncate(limit);
                     Ok(vm.alloc_array(out))
                 }
+                Some(sep) if let Some(re) = as_regex(sep) => {
+                    let items = regex_split(vm, &re, &s, limit)?;
+                    Ok(vm.alloc_array(items))
+                }
                 Some(sep) => {
-                    if let Some(re) = as_regex(sep) {
-                        let items = regex_split(vm, &re, &s, limit)?;
-                        return Ok(vm.alloc_array(items));
-                    }
                     let sep_s = value_as_cow_str(sep);
                     let out: Vec<Value> = if sep_s.is_empty() {
                         if s.is_ascii() {
@@ -292,14 +292,13 @@ pub(super) fn call_string_method(
             let s = value_as_cow_str(&this);
             let pattern = args.first().unwrap_or(&Value::Undefined);
             let replacement = args.get(1).unwrap_or(&Value::Undefined);
-            if let Value::Object(o) = pattern {
-                if let ObjKind::Regex(re) = &o.borrow().kind {
-                    if !re.global {
-                        return Some(Err(vm.type_error(
-                            "String.prototype.replaceAll に渡す正規表現には g フラグが必要です",
-                        )));
-                    }
-                }
+            if let Value::Object(o) = pattern
+                && let ObjKind::Regex(re) = &o.borrow().kind
+                && !re.global
+            {
+                return Some(Err(vm.type_error(
+                    "String.prototype.replaceAll に渡す正規表現には g フラグが必要です",
+                )));
             }
             string_replace(vm, &s, pattern, replacement, true)
         }

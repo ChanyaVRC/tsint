@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use crate::value::*;
 
-use super::ops::{to_number, to_property_key_string};
-use super::{KindTag, Vm, MAX_ARRAY_LEN};
+use super::ops::{to_number, with_property_key_str};
+use super::{KindTag, MAX_ARRAY_LEN, Vm};
 
 /// `#private` や `%time` 等の内部プロパティキーかどうか（T-23）。
 #[inline]
@@ -48,9 +48,12 @@ pub(crate) fn own_enumerable_keys(v: &Value) -> Vec<Value> {
         Value::Object(o) => {
             let b = o.borrow();
             match &b.kind {
-                ObjKind::Array(items) => (0..items.len())
-                    .map(|i| Value::str(i.to_string()))
-                    .collect(),
+                ObjKind::Array(items) => {
+                    let mut buf = std::fmt::NumBuffer::new();
+                    Vec::from_fn(items.len(), |i| {
+                        Value::Str(Rc::from(i.format_into(&mut buf)))
+                    })
+                }
                 _ => b
                     .props
                     .iter()
@@ -146,10 +149,7 @@ impl Vm {
                 Value::Object(o) => self.get_prop_object(o, o, s),
                 other => self.get_prop(other, s),
             },
-            other => {
-                let name = to_property_key_string(other);
-                self.get_prop(obj, &name)
-            }
+            other => with_property_key_str(other, |name| self.get_prop(obj, name)),
         }
     }
 
@@ -161,10 +161,7 @@ impl Vm {
     ) -> Result<(), Value> {
         match key {
             Value::Str(s) => self.set_prop_rc(obj, s, value),
-            other => {
-                let name = to_property_key_string(other);
-                self.set_prop(obj, &name, value)
-            }
+            other => with_property_key_str(other, |name| self.set_prop(obj, name, value)),
         }
     }
 
@@ -333,11 +330,11 @@ impl Vm {
             }
             b.proto.clone()
         };
-        if let Some(p) = &proto {
-            if let Some(setter) = self.find_proto_accessor_setter(p, name) {
-                self.call_value(setter, Value::Object(obj_rc.clone()), &[value])?;
-                return Ok(());
-            }
+        if let Some(p) = &proto
+            && let Some(setter) = self.find_proto_accessor_setter(p, name)
+        {
+            self.call_value(setter, Value::Object(obj_rc.clone()), &[value])?;
+            return Ok(());
         }
         let key = name_rc.cloned().unwrap_or_else(|| Rc::from(name));
         obj_rc.borrow_mut().props.set_value(key, value);
@@ -361,13 +358,12 @@ impl Vm {
 
     pub(super) fn delete_prop(&mut self, obj: &Value, name: &str) -> bool {
         if let Value::Object(o) = obj {
-            if let ObjKind::Array(items) = &mut o.borrow_mut().kind {
-                if let Some(idx) = parse_canonical_array_index(name) {
-                    if idx < items.len() {
-                        items[idx] = Value::Undefined;
-                        return true;
-                    }
-                }
+            if let ObjKind::Array(items) = &mut o.borrow_mut().kind
+                && let Some(idx) = parse_canonical_array_index(name)
+                && idx < items.len()
+            {
+                items[idx] = Value::Undefined;
+                return true;
             }
             return o.borrow_mut().props.delete(name);
         }
@@ -430,18 +426,10 @@ impl Vm {
                 let b = o.borrow();
                 match &b.kind {
                     ObjKind::Class(cd) => Some(RightTarget::Proto(cd.prototype.clone())),
-                    ObjKind::Native(n) => {
-                        if let Some(tag) = n.ctor_tag {
-                            Some(RightTarget::Builtin(tag))
-                        } else if let Some(PropSlot::Value(Value::Object(p))) =
-                            b.props.get("prototype")
-                        {
-                            Some(RightTarget::Proto(p.clone()))
-                        } else {
-                            Some(RightTarget::CallableNoProto)
-                        }
+                    ObjKind::Native(n) if let Some(tag) = n.ctor_tag => {
+                        Some(RightTarget::Builtin(tag))
                     }
-                    ObjKind::Function(_) => match b.props.get("prototype") {
+                    ObjKind::Native(_) | ObjKind::Function(_) => match b.props.get("prototype") {
                         Some(PropSlot::Value(Value::Object(p))) => {
                             Some(RightTarget::Proto(p.clone()))
                         }
