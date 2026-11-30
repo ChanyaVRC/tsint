@@ -1,4 +1,4 @@
-//! Promise コンストラクタ・静的メソッドおよび `Promise.prototype` メソッド（T3）。
+//! Promise コンストラクタ・静的メソッドおよび `Promise.prototype` メソッド。
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

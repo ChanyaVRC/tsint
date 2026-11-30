@@ -1,4 +1,4 @@
-//! T3: Promise・マイクロタスクキュー・`await` タスク中断/再開・イベントループ。
+//! Promise・マイクロタスクキュー・`await` タスク中断/再開・イベントループ。
 
 use std::cell::Cell;
 use std::rc::Rc;
