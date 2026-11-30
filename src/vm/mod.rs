@@ -189,7 +189,7 @@ pub enum KindTag {
     Promise,
 }
 
-/// T3: マイクロタスクキューに積まれる仕事の単位。
+/// マイクロタスクキューに積まれる仕事の単位。
 pub enum MicrotaskJob {
     Then {
         on_fulfilled: Option<Value>,
@@ -215,7 +215,7 @@ pub enum PumpState {
     Waiting,
 }
 
-/// `Vm::start_module_task` の結果（T5: モジュールシステム）。
+/// `Vm::start_module_task` の結果。
 #[derive(Debug)]
 pub enum ModuleTaskState {
     Settled(Vec<(Rc<str>, Value)>),

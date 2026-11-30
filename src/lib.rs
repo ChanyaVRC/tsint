@@ -1,17 +1,46 @@
-//! tsint — 完全自作・ゼロ依存（`std` のみ）の TypeScript インタプリタ。
+//! tsint — 完全自作・ゼロ依存（`std` のみ）・`#![forbid(unsafe_code)]` の TypeScript インタプリタ。
 //!
 //! ノベルゲームエンジン [Noiria](https://github.com/ChanyaVRC/noiria) の
-//! デフォルト配布スクリプトエンジンとして設計・実装されている。
+//! デフォルト配布スクリプトエンジンとして設計・実装されており、単体の埋め込みクレートとしても利用できる。
 //!
-//! - T1: レキサ + パーサ（[`parse_module`]）
-//! - T2: バイトコードコンパイラ + 明示スタック VM（非キャプチャローカル変数の
-//!   非ボックス化・O(1) `PropMap` 索引化・循環参照 GC）
-//! - T3: Promise / async・await / イベントループ（[`Interpreter::register_native_async`]・
+//! ## 主な機能
+//!
+//! - レキサ + パーサ（[`parse_module`]）
+//! - バイトコードコンパイラ + 明示スタック VM（非キャプチャローカル変数の非ボックス化・
+//!   小オブジェクト高速パス＋遅延 O(1) `PropMap` 索引・マーク＋trial-deletion 循環参照 GC）
+//! - Promise / `async`・`await` / ホスト駆動イベントループ（[`Interpreter::register_native_async`]・
 //!   [`Interpreter::run_event_loop`]）
-//! - T4: 正規表現エンジン本実装（明示バックトラックスタック + アンドゥログ）
-//! - T5: ES モジュールシステム（[`Interpreter::run_module_graph`]）および Noiria 本体統合
+//! - 明示バックトラックスタック＋アンドゥログ方式の内蔵正規表現エンジン（[`regex`]）
+//! - ES モジュールシステム（[`module::ModuleHost`]・[`Interpreter::run_module_graph`]）
 //!
-//! 対応範囲や設計方針は README を参照。
+//! ## クイックスタート
+//!
+//! ```rust
+//! use std::rc::Rc;
+//! use tsint::value::Value;
+//! use tsint::Interpreter;
+//!
+//! let mut interp = Interpreter::new();
+//! interp.register_native(
+//!     "addOne",
+//!     1,
+//!     Rc::new(|_vm, _this, args| {
+//!         let n = match args.first() {
+//!             Some(Value::Number(n)) => *n,
+//!             _ => 0.0,
+//!         };
+//!         Ok(Value::Number(n + 1.0))
+//!     }),
+//! );
+//!
+//! let exports = interp
+//!     .run_module("const x: number = addOne(41); export const answer = x;", "main.ts")
+//!     .unwrap();
+//! assert_eq!(exports.len(), 1);
+//! assert!(matches!(exports[0].1, Value::Number(42.0)));
+//! ```
+//!
+//! 対応構文や制約の詳細については `README.md` を参照。
 
 #![forbid(unsafe_code)]
 

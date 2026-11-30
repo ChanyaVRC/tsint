@@ -903,9 +903,9 @@ pub enum ObjKind {
     Set(Box<SetData>),
     /// Error 系オブジェクト（`message`/`name` は props に格納。マーカーのみ）。
     Error,
-    /// 正規表現（T4 本実装。`crate::regex` 参照）。
+    /// 正規表現（`crate::regex` 参照）。
     Regex(Rc<crate::regex::Regex>),
-    /// Promise（T3）。状態と pending 中の反応（reaction）を保持する。
+    /// Promise。状態と pending 中の反応（reaction）を保持する。
     Promise(Box<PromiseData>),
 }
 

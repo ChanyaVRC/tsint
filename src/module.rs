@@ -1,4 +1,4 @@
-//! T5a: ES モジュールシステム。
+//! ES モジュールシステム。
 //!
 //! 設計方針:
 //! - VM/コンパイラ本体（`crate::vm`/`crate::compiler`/`crate::bytecode`）にはほぼ手を
