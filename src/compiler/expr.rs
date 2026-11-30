@@ -6,7 +6,7 @@ use std::rc::Rc;
 use crate::ast::*;
 use crate::bytecode::*;
 
-use super::{err, CResult, Compiler, VarLoc};
+use super::{CResult, Compiler, VarLoc, err};
 
 impl Compiler {
     /// 条件式 `cond` を評価し、偽ならジャンプする命令を発行してパッチ位置を返す。
@@ -36,34 +36,32 @@ impl Compiler {
     pub(super) fn compile_expr_discard(&mut self, e: &Expr) -> CResult<()> {
         let line = e.span.start.line;
         match &e.kind {
-            ExprKind::Update { op, arg, .. } => {
-                if let ExprKind::Ident(name) = &arg.kind {
-                    if let VarLoc::Local(slot) = self.resolve(name) {
-                        let code = match op {
-                            UpdateOp::Inc => OpCode::IncLocal(slot),
-                            UpdateOp::Dec => OpCode::DecLocal(slot),
-                        };
-                        self.emit(code, line);
-                        return Ok(());
-                    }
-                }
+            ExprKind::Update { op, arg, .. }
+                if let ExprKind::Ident(name) = &arg.kind
+                    && let VarLoc::Local(slot) = self.resolve(name) =>
+            {
+                let code = match op {
+                    UpdateOp::Inc => OpCode::IncLocal(slot),
+                    UpdateOp::Dec => OpCode::DecLocal(slot),
+                };
+                self.emit(code, line);
+                return Ok(());
             }
-            ExprKind::Assign { op, target, value } => {
-                if let ExprKind::Ident(name) = &target.kind {
-                    if let VarLoc::Local(slot) = self.resolve(name) {
-                        if *op == AssignOp::Assign {
-                            self.compile_expr(value)?;
-                            self.emit(OpCode::BindLocal(slot), line);
-                            return Ok(());
-                        }
-                        if let CompoundAssignOp::Binary(plain_op) = classify_compound_assign(*op) {
-                            self.emit(OpCode::GetLocal(slot), line);
-                            self.compile_expr(value)?;
-                            self.emit(plain_op, line);
-                            self.emit(OpCode::BindLocal(slot), line);
-                            return Ok(());
-                        }
-                    }
+            ExprKind::Assign { op, target, value }
+                if let ExprKind::Ident(name) = &target.kind
+                    && let VarLoc::Local(slot) = self.resolve(name) =>
+            {
+                if *op == AssignOp::Assign {
+                    self.compile_expr(value)?;
+                    self.emit(OpCode::BindLocal(slot), line);
+                    return Ok(());
+                }
+                if let CompoundAssignOp::Binary(plain_op) = classify_compound_assign(*op) {
+                    self.emit(OpCode::GetLocal(slot), line);
+                    self.compile_expr(value)?;
+                    self.emit(plain_op, line);
+                    self.emit(OpCode::BindLocal(slot), line);
+                    return Ok(());
                 }
             }
             ExprKind::Sequence(list) => {
@@ -81,10 +79,7 @@ impl Compiler {
 
     pub(super) fn compile_expr(&mut self, e: &Expr) -> CResult<()> {
         let line = e.span.start.line;
-        self.enter_depth(line)?;
-        let res = self.compile_expr_inner(e, line);
-        self.leave_depth();
-        res
+        self.depth_guard(line)?.compile_expr_inner(e, line)
     }
 
     fn compile_expr_inner(&mut self, e: &Expr, line: u32) -> CResult<()> {
@@ -128,7 +123,7 @@ impl Compiler {
                 return Err(err(
                     line,
                     "super は T2 では未対応です（extends 未対応のため）",
-                ))
+                ));
             }
             ExprKind::TemplateLit { quasis, exprs } => {
                 self.compile_template(quasis, exprs, line)?
@@ -317,14 +312,13 @@ impl Compiler {
         if op == UnaryOp::Delete {
             return self.compile_delete(arg, line);
         }
-        if op == UnaryOp::Typeof {
-            if let ExprKind::Ident(name) = &arg.kind {
-                if matches!(self.resolve(name), VarLoc::Global) {
-                    let c = self.add_const_str(name);
-                    self.emit(OpCode::TypeOfGlobal(c), line);
-                    return Ok(());
-                }
-            }
+        if op == UnaryOp::Typeof
+            && let ExprKind::Ident(name) = &arg.kind
+            && matches!(self.resolve(name), VarLoc::Global)
+        {
+            let c = self.add_const_str(name);
+            self.emit(OpCode::TypeOfGlobal(c), line);
+            return Ok(());
         }
         self.compile_expr(arg)?;
         let op_code = match op {
@@ -624,28 +618,26 @@ impl Compiler {
                 args,
                 optional,
             } => {
-                if !*optional && !args.iter().any(|a| matches!(a.kind, ExprKind::Spread(_))) {
-                    if let ExprKind::Member {
+                if !*optional
+                    && !args.iter().any(|a| matches!(a.kind, ExprKind::Spread(_)))
+                    && let ExprKind::Member {
                         obj,
                         prop,
                         optional: false,
                     } = &callee.kind
-                    {
-                        if !matches!(prop, PropertyKey::Computed(_))
-                            && args.len() <= u16::MAX as usize
-                            && args.iter().all(is_pure_call_arg)
-                        {
-                            let name = property_key_static_name(prop, line)?;
-                            let c = self.add_const_str(&name);
-                            if c <= u16::MAX as u32 {
-                                self.compile_chain_or_base(obj, patches)?;
-                                for a in args {
-                                    self.compile_expr(a)?;
-                                }
-                                self.emit(OpCode::CallMethod(c as u16, args.len() as u16), line);
-                                return Ok(());
-                            }
+                    && !matches!(prop, PropertyKey::Computed(_))
+                    && args.len() <= u16::MAX as usize
+                    && args.iter().all(is_pure_call_arg)
+                {
+                    let name = property_key_static_name(prop, line)?;
+                    let c = self.add_const_str(&name);
+                    if c <= u16::MAX as u32 {
+                        self.compile_chain_or_base(obj, patches)?;
+                        for a in args {
+                            self.compile_expr(a)?;
                         }
+                        self.emit(OpCode::CallMethod(c as u16, args.len() as u16), line);
+                        return Ok(());
                     }
                 }
                 let is_chain_callee =

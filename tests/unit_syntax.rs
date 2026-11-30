@@ -431,10 +431,12 @@ fn class_private_field_access() {
     let StmtKind::ClassDecl(class) = &m.body[0].kind else {
         panic!()
     };
-    assert!(class
-        .members
-        .iter()
-        .any(|m| matches!(&m.name, PropertyKey::Ident(n) if n == "#x")));
+    assert!(
+        class
+            .members
+            .iter()
+            .any(|m| matches!(&m.name, PropertyKey::Ident(n) if n == "#x"))
+    );
 }
 
 #[test]

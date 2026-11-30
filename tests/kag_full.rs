@@ -10,10 +10,10 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use tsint::Interpreter;
 use tsint::module::{ModuleHost, ModuleOutcome};
 use tsint::value::Value;
-use tsint::vm::{number_to_js_string, HostPromise, PumpState, Vm};
-use tsint::Interpreter;
+use tsint::vm::{HostPromise, PumpState, Vm, number_to_js_string};
 
 fn noiria_root() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1052,7 +1052,7 @@ fn main_ts_like_entry_boots_kag_player_and_reaches_close() {
     let outcome = interp
         .run_module_graph("test:main", &host)
         .unwrap_or_else(|e| panic!("モジュールグラフの評価に失敗しました: {e}"));
-    assert!(matches!(outcome, ModuleOutcome::Pending));
+    std::assert_matches!(outcome, ModuleOutcome::Pending);
 
     assert!(
         h.log
@@ -1071,9 +1071,10 @@ fn main_ts_like_entry_boots_kag_player_and_reaches_close() {
         "op_quit が呼ばれていません: {:#?}",
         h.log.borrow()
     );
-    assert!(h
-        .log
-        .borrow()
-        .iter()
-        .any(|l| l.contains("テストゲームへようこそ")));
+    assert!(
+        h.log
+            .borrow()
+            .iter()
+            .any(|l| l.contains("テストゲームへようこそ"))
+    );
 }

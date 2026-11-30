@@ -105,7 +105,9 @@ impl LocalSlot {
         match self {
             LocalSlot::Boxed(cell) => cell.clone(),
             LocalSlot::Direct(_) => {
-                panic!("内部エラー: 非キャプチャ（Direct）のローカルスロットがクロージャに捕捉されました")
+                panic!(
+                    "内部エラー: 非キャプチャ（Direct）のローカルスロットがクロージャに捕捉されました"
+                )
             }
         }
     }
@@ -428,12 +430,12 @@ impl Vm {
         fill: impl FnOnce(&mut Vec<Value>),
     ) {
         if needs_raw {
-            if !Rc::ptr_eq(&frame.raw_args, &self.empty_args) {
-                if let Some(v) = Rc::get_mut(&mut frame.raw_args) {
-                    v.clear();
-                    fill(v);
-                    return;
-                }
+            if !Rc::ptr_eq(&frame.raw_args, &self.empty_args)
+                && let Some(v) = Rc::get_mut(&mut frame.raw_args)
+            {
+                v.clear();
+                fill(v);
+                return;
             }
             let mut v = self.take_args_buf();
             fill(&mut v);
@@ -495,12 +497,12 @@ impl Vm {
             let arg_start = caller.stack.len() - argc;
             if needs_raw {
                 let mut reused = false;
-                if !Rc::ptr_eq(&frame.raw_args, &self.empty_args) {
-                    if let Some(v) = Rc::get_mut(&mut frame.raw_args) {
-                        v.clear();
-                        v.extend(caller.stack.drain(arg_start..));
-                        reused = true;
-                    }
+                if !Rc::ptr_eq(&frame.raw_args, &self.empty_args)
+                    && let Some(v) = Rc::get_mut(&mut frame.raw_args)
+                {
+                    v.clear();
+                    v.extend(caller.stack.drain(arg_start..));
+                    reused = true;
                 }
                 if !reused {
                     let mut v = self.args_pool.pop().unwrap_or_default();
@@ -631,18 +633,21 @@ impl Vm {
         }
         let caller_frames = std::mem::replace(&mut self.frames, vec![frame]);
         self.suspended_callers.push(caller_frames);
-
-        let (_, owner) = self.new_pending_promise();
-        // 同期完了（または初回イベントループ内での失敗）は戻り値として直接返すため、
-        // 二重報告を防ぐ目的で最初は handled = true にしておく（T-20）。
-        if let ObjKind::Promise(ref mut pd) = owner.borrow_mut().kind {
-            pd.handled = true;
-        }
-        let owner_ptr = Rc::as_ptr(&owner) as usize;
-        self.awaited_module_owners.push(owner_ptr);
-
-        self.drive_current_task(owner.clone());
-        self.frames = self.suspended_callers.pop().unwrap_or_default();
+        let (owner, owner_ptr) = {
+            let mut vm = std::mem::DropGuard::new(&mut *self, |vm| {
+                vm.frames = vm.suspended_callers.pop().unwrap_or_default();
+            });
+            let (_, owner) = vm.new_pending_promise();
+            // 同期完了（または初回イベントループ内での失敗）は戻り値として直接返すため、
+            // 二重報告を防ぐ目的で最初は handled = true にしておく（T-20）。
+            if let ObjKind::Promise(ref mut pd) = owner.borrow_mut().kind {
+                pd.handled = true;
+            }
+            let owner_ptr = Rc::as_ptr(&owner) as usize;
+            vm.awaited_module_owners.push(owner_ptr);
+            vm.drive_current_task(owner.clone());
+            (owner, owner_ptr)
+        };
         self.run_event_loop();
 
         if let Some(pos) = self

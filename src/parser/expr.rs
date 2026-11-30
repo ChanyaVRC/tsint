@@ -72,10 +72,7 @@ impl Parser {
         };
         if let Some(op) = op {
             self.bump();
-            self.enter_depth()?;
-            let value = self.parse_assign_expr();
-            self.leave_depth();
-            let value = value?;
+            let value = self.depth_guard()?.parse_assign_expr()?;
             return Ok(self.mk_expr(
                 start,
                 ExprKind::Assign {
@@ -92,22 +89,18 @@ impl Parser {
         let start = self.cur_span();
         let test = self.parse_prec(1)?;
         if self.eat_punct(Punct::Question) {
-            self.enter_depth()?;
-            let res = (|| {
-                let cons = self.parse_assign_expr()?;
-                self.expect_punct(Punct::Colon)?;
-                let alt = self.parse_assign_expr()?;
-                Ok(self.mk_expr(
-                    start,
-                    ExprKind::Conditional {
-                        test: Box::new(test),
-                        cons: Box::new(cons),
-                        alt: Box::new(alt),
-                    },
-                ))
-            })();
-            self.leave_depth();
-            return res;
+            let mut p = self.depth_guard()?;
+            let cons = p.parse_assign_expr()?;
+            p.expect_punct(Punct::Colon)?;
+            let alt = p.parse_assign_expr()?;
+            return Ok(p.mk_expr(
+                start,
+                ExprKind::Conditional {
+                    test: Box::new(test),
+                    cons: Box::new(cons),
+                    alt: Box::new(alt),
+                },
+            ));
         }
         Ok(test)
     }
@@ -156,10 +149,9 @@ impl Parser {
     fn parse_prec(&mut self, min_prec: u8) -> PResult<Expr> {
         let start = self.cur_span();
         let mut left = self.parse_unary()?;
-        while let Some((op, prec, right_assoc)) = self.cur_infix_op() {
-            if prec < min_prec {
-                break;
-            }
+        while let Some((op, prec, right_assoc)) = self.cur_infix_op()
+            && prec >= min_prec
+        {
             self.bump();
             let next_min = if right_assoc { prec } else { prec + 1 };
             let right = self.parse_prec(next_min)?;
@@ -192,10 +184,7 @@ impl Parser {
             };
             if let Some(op) = op {
                 self.bump();
-                self.enter_depth()?;
-                let arg = self.parse_unary();
-                self.leave_depth();
-                let arg = arg?;
+                let arg = self.depth_guard()?.parse_unary()?;
                 return Ok(self.mk_expr(
                     start,
                     ExprKind::Unary {
@@ -211,10 +200,7 @@ impl Parser {
                     UpdateOp::Dec
                 };
                 self.bump();
-                self.enter_depth()?;
-                let arg = self.parse_unary();
-                self.leave_depth();
-                let arg = arg?;
+                let arg = self.depth_guard()?.parse_unary()?;
                 return Ok(self.mk_expr(
                     start,
                     ExprKind::Update {
@@ -234,10 +220,7 @@ impl Parser {
             };
             if let Some(op) = op {
                 self.bump();
-                self.enter_depth()?;
-                let arg = self.parse_unary();
-                self.leave_depth();
-                let arg = arg?;
+                let arg = self.depth_guard()?.parse_unary()?;
                 return Ok(self.mk_expr(
                     start,
                     ExprKind::Unary {
@@ -248,10 +231,7 @@ impl Parser {
             }
             if word == "await" {
                 self.bump();
-                self.enter_depth()?;
-                let arg = self.parse_unary();
-                self.leave_depth();
-                let arg = arg?;
+                let arg = self.depth_guard()?.parse_unary()?;
                 return Ok(self.mk_expr(start, ExprKind::Await(Box::new(arg))));
             }
         }
@@ -556,27 +536,14 @@ impl Parser {
                 Ok(self.mk_expr(start, ExprKind::RegexLit { pattern, flags }))
             }
             TokenKind::Punct(Punct::LParen) => {
-                self.enter_depth()?;
-                self.bump();
-                let res = self.parse_expr().and_then(|e| {
-                    self.expect_punct(Punct::RParen)?;
-                    Ok(e)
-                });
-                self.leave_depth();
-                res
+                let mut p = self.depth_guard()?;
+                p.bump();
+                let e = p.parse_expr()?;
+                p.expect_punct(Punct::RParen)?;
+                Ok(e)
             }
-            TokenKind::Punct(Punct::LBracket) => {
-                self.enter_depth()?;
-                let res = self.parse_array_lit();
-                self.leave_depth();
-                res
-            }
-            TokenKind::Punct(Punct::LBrace) => {
-                self.enter_depth()?;
-                let res = self.parse_object_lit();
-                self.leave_depth();
-                res
-            }
+            TokenKind::Punct(Punct::LBracket) => self.depth_guard()?.parse_array_lit(),
+            TokenKind::Punct(Punct::LBrace) => self.depth_guard()?.parse_object_lit(),
             TokenKind::Ident(_) => self.parse_ident_primary(),
             other => {
                 let msg = format!("式が必要ですが {other:?} が見つかりました");
@@ -695,22 +662,20 @@ impl Parser {
                 && !self.is_punct(Punct::Comma)
                 && !self.is_punct(Punct::RBrace)
                 && !self.is_punct(Punct::LParen)
+                && let Ok(key) = self.parse_property_key()
+                && self.is_punct(Punct::LParen)
             {
-                if let Ok(key) = self.parse_property_key() {
-                    if self.is_punct(Punct::LParen) {
-                        self.commit_speculate();
-                        let function = self.parse_method_function(false)?;
-                        return Ok(ObjectProp::Method {
-                            key,
-                            function: Box::new(function),
-                            kind: if is_get {
-                                MethodKind::Get
-                            } else {
-                                MethodKind::Set
-                            },
-                        });
-                    }
-                }
+                self.commit_speculate();
+                let function = self.parse_method_function(false)?;
+                return Ok(ObjectProp::Method {
+                    key,
+                    function: Box::new(function),
+                    kind: if is_get {
+                        MethodKind::Get
+                    } else {
+                        MethodKind::Set
+                    },
+                });
             }
             self.abort_speculate(mark);
         }
@@ -875,31 +840,30 @@ impl Parser {
         }
 
         // 裸パラメータ 1 個: x => ...
-        if self.peek_is_punct(1, Punct::Arrow) {
-            if let Some(word) = self.cur_ident() {
-                if !is_keyword_like(word) {
-                    self.commit_speculate();
-                    let name = self.bump_ident().unwrap();
-                    self.bump(); // =>
-                    let param = Param {
-                        pattern: Pattern::Ident(name),
-                        default: None,
-                        rest: false,
-                    };
-                    let (body, expr_body) = self.parse_arrow_body()?;
-                    let func = Function {
-                        id: self.fresh_id(),
-                        span: Span::new(start.start, self.prev_end()),
-                        name: None,
-                        params: Box::new([param]),
-                        body,
-                        expr_body,
-                        is_async,
-                        is_arrow: true,
-                    };
-                    return Ok(Some(self.mk_expr(start, ExprKind::Arrow(Box::new(func)))));
-                }
-            }
+        if self.peek_is_punct(1, Punct::Arrow)
+            && let Some(word) = self.cur_ident()
+            && !is_keyword_like(word)
+        {
+            self.commit_speculate();
+            let name = self.bump_ident().unwrap();
+            self.bump(); // =>
+            let param = Param {
+                pattern: Pattern::Ident(name),
+                default: None,
+                rest: false,
+            };
+            let (body, expr_body) = self.parse_arrow_body()?;
+            let func = Function {
+                id: self.fresh_id(),
+                span: Span::new(start.start, self.prev_end()),
+                name: None,
+                params: Box::new([param]),
+                body,
+                expr_body,
+                is_async,
+                is_arrow: true,
+            };
+            return Ok(Some(self.mk_expr(start, ExprKind::Arrow(Box::new(func)))));
         }
 
         if self.is_punct(Punct::LParen) && self.lparen_followed_by_arrow() {

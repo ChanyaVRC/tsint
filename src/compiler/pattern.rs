@@ -6,7 +6,7 @@ use crate::ast::*;
 use crate::bytecode::*;
 
 use super::expr::property_key_static_name;
-use super::{err, CResult, Compiler, FuncCtx, LocalVar};
+use super::{CResult, Compiler, FuncCtx, LocalVar, err};
 
 impl Compiler {
     /// スタック最上位が `undefined` のときだけ `default` 式を評価して置き換える。
@@ -116,7 +116,7 @@ impl Compiler {
                             self.compile_assign_target_expr(inner, line)?;
                         }
                         ObjectProp::Method { .. } => {
-                            return Err(err(line, "分割代入の左辺にメソッド記法は使えません"))
+                            return Err(err(line, "分割代入の左辺にメソッド記法は使えません"));
                         }
                     }
                 }
@@ -188,14 +188,14 @@ impl Compiler {
         let mut has_rest = false;
         let mut simple_prefix = 0usize;
         for p in &f.params {
-            if !p.rest && p.default.is_none() {
-                if let Pattern::Ident(pname) = &p.pattern {
-                    if self.cur().find_local(pname).is_none() {
-                        self.declare_local(pname, line)?;
-                        simple_prefix += 1;
-                        continue;
-                    }
-                }
+            if !p.rest
+                && p.default.is_none()
+                && let Pattern::Ident(pname) = &p.pattern
+                && self.cur().find_local(pname).is_none()
+            {
+                self.declare_local(pname, line)?;
+                simple_prefix += 1;
+                continue;
             }
             break;
         }

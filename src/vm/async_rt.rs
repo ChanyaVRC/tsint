@@ -6,7 +6,7 @@ use std::rc::Rc;
 use crate::value::*;
 
 use super::ops::is_callable;
-use super::{HostPromise, MicrotaskJob, PumpState, RunOutcome, Vm, MAX_NATIVE_CALL_DEPTH};
+use super::{HostPromise, MAX_NATIVE_CALL_DEPTH, MicrotaskJob, PumpState, RunOutcome, Vm};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettleMode {
@@ -27,11 +27,13 @@ impl Vm {
         let frame = self.acquire_frame_from_slice(f, this, args);
         let caller_frames = std::mem::replace(&mut self.frames, vec![frame]);
         self.suspended_callers.push(caller_frames);
-        let (promise_val, promise_obj) = self.new_pending_promise();
         self.rust_call_depth += 1;
-        self.drive_current_task(promise_obj);
-        self.rust_call_depth -= 1;
-        self.frames = self.suspended_callers.pop().unwrap_or_default();
+        let mut vm = std::mem::DropGuard::new(self, |vm| {
+            vm.rust_call_depth -= 1;
+            vm.frames = vm.suspended_callers.pop().unwrap_or_default();
+        });
+        let (promise_val, promise_obj) = vm.new_pending_promise();
+        vm.drive_current_task(promise_obj);
         Ok(promise_val)
     }
 
@@ -39,9 +41,13 @@ impl Vm {
         let saved_owner = self.current_owner_promise.replace(owner_promise.clone());
         let saved_depth = self.native_call_depth;
         self.native_call_depth = 0;
-        let outcome = self.run_until(0);
-        self.native_call_depth = saved_depth;
-        self.current_owner_promise = saved_owner;
+        let outcome = {
+            let mut vm = std::mem::DropGuard::new(&mut *self, |vm| {
+                vm.native_call_depth = saved_depth;
+                vm.current_owner_promise = saved_owner;
+            });
+            vm.run_until(0)
+        };
         match outcome {
             Ok(RunOutcome::Value(v)) => self.resolve_promise(owner_promise, v),
             Ok(RunOutcome::Suspended) => {}
@@ -68,21 +74,20 @@ impl Vm {
         let caller_frames = std::mem::replace(&mut self.frames, frames);
         self.suspended_callers.push(caller_frames);
         self.rust_call_depth += 1;
-        let mut already_done = false;
+        let mut vm = std::mem::DropGuard::new(self, |vm| {
+            vm.rust_call_depth -= 1;
+            vm.frames = vm.suspended_callers.pop().unwrap_or_default();
+        });
         match outcome {
-            Ok(v) => self.push(v),
+            Ok(v) => vm.push(v),
             Err(e) => {
-                if let Err(final_err) = self.unwind(e, 0) {
-                    self.settle_promise(owner_promise.clone(), Err(final_err));
-                    already_done = true;
+                if let Err(final_err) = vm.unwind(e, 0) {
+                    vm.settle_promise(owner_promise, Err(final_err));
+                    return;
                 }
             }
         }
-        if !already_done {
-            self.drive_current_task(owner_promise);
-        }
-        self.rust_call_depth -= 1;
-        self.frames = self.suspended_callers.pop().unwrap_or_default();
+        vm.drive_current_task(owner_promise);
     }
 
     pub fn new_pending_promise(&mut self) -> (Value, ObjRef) {
@@ -107,10 +112,10 @@ impl Vm {
     }
 
     pub fn coerce_to_promise(&mut self, v: Value) -> ObjRef {
-        if let Value::Object(o) = &v {
-            if matches!(o.borrow().kind, ObjKind::Promise(_)) {
-                return o.clone();
-            }
+        if let Value::Object(o) = &v
+            && matches!(o.borrow().kind, ObjKind::Promise(_))
+        {
+            return o.clone();
         }
         let (_, p) = self.new_pending_promise();
         self.resolve_promise(p.clone(), v);
@@ -293,10 +298,10 @@ impl Vm {
         let called = Rc::new(Cell::new(false));
         let resolve_fn = self.make_thenable_guard_fn(&promise, &called, SettleMode::Resolve);
         let reject_fn = self.make_thenable_guard_fn(&promise, &called, SettleMode::Reject);
-        if let Err(e) = self.call_value(then_fn, thenable, &[resolve_fn, reject_fn]) {
-            if !called.replace(true) {
-                self.settle_promise(promise, Err(e));
-            }
+        if let Err(e) = self.call_value(then_fn, thenable, &[resolve_fn, reject_fn])
+            && !called.replace(true)
+        {
+            self.settle_promise(promise, Err(e));
         }
     }
 

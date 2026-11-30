@@ -29,10 +29,10 @@ impl Hasher for FxHasher {
     }
 
     #[inline]
-    fn write(&mut self, mut bytes: &[u8]) {
-        while let Some((chunk, rest)) = bytes.split_first_chunk::<8>() {
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, mut bytes) = bytes.as_chunks::<8>();
+        for chunk in chunks {
             self.add_to_hash(u64::from_ne_bytes(*chunk));
-            bytes = rest;
         }
         if let Some((chunk, rest)) = bytes.split_first_chunk::<4>() {
             self.add_to_hash(u32::from_ne_bytes(*chunk) as u64);

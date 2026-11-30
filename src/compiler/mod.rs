@@ -170,7 +170,7 @@ pub fn compile_module(module: &Module) -> CResult<Rc<Chunk>> {
                 return Err(err(
                     s.span.start.line,
                     "import 文は T2 では未対応です（T5 で対応予定）",
-                ))
+                ));
             }
             StmtKind::ExportNamed {
                 source: Some(_), ..
@@ -179,7 +179,7 @@ pub fn compile_module(module: &Module) -> CResult<Rc<Chunk>> {
                 return Err(err(
                     s.span.start.line,
                     "他モジュールからの re-export は T2 では未対応です（T5 で対応予定）",
-                ))
+                ));
             }
             _ => {}
         }
@@ -209,15 +209,11 @@ fn collect_exports(c: &mut Compiler, s: &Stmt) -> CResult<()> {
                     }
                 }
             }
-            StmtKind::FunctionDecl(f) => {
-                if let Some(n) = f.name.as_deref() {
-                    register_export(c, n, n, line)?;
-                }
+            StmtKind::FunctionDecl(f) if let Some(n) = f.name.as_deref() => {
+                register_export(c, n, n, line)?;
             }
-            StmtKind::ClassDecl(cl) => {
-                if let Some(n) = cl.name.as_deref() {
-                    register_export(c, n, n, line)?;
-                }
+            StmtKind::ClassDecl(cl) if let Some(n) = cl.name.as_deref() => {
+                register_export(c, n, n, line)?;
             }
             _ => {}
         },
@@ -318,10 +314,10 @@ impl Compiler {
             return idx;
         }
         for (i, c) in f.chunk.consts.iter().enumerate() {
-            if let Const::Str(existing) = c {
-                if &**existing == s {
-                    return i as ConstIdx;
-                }
+            if let Const::Str(existing) = c
+                && &**existing == s
+            {
+                return i as ConstIdx;
             }
         }
         let rc: Rc<str> = Rc::from(s);
@@ -353,10 +349,10 @@ impl Compiler {
             return idx;
         }
         for (i, c) in f.chunk.consts.iter().enumerate() {
-            if let Const::Number(existing) = c {
-                if existing.to_bits() == bits {
-                    return i as ConstIdx;
-                }
+            if let Const::Number(existing) = c
+                && existing.to_bits() == bits
+            {
+                return i as ConstIdx;
             }
         }
         let idx = f.chunk.consts.len() as ConstIdx;
@@ -418,7 +414,11 @@ impl Compiler {
         f.next_slot = rewind_to;
     }
 
-    pub(super) fn enter_depth(&mut self, line: u32) -> CResult<()> {
+    #[inline]
+    pub(super) fn depth_guard<'a>(
+        &'a mut self,
+        line: u32,
+    ) -> CResult<std::mem::DropGuard<&'a mut Self, impl FnOnce(&'a mut Self) + use<'a>>> {
         if self.depth >= MAX_COMPILE_DEPTH {
             return Err(err(
                 line,
@@ -426,11 +426,7 @@ impl Compiler {
             ));
         }
         self.depth += 1;
-        Ok(())
-    }
-
-    pub(super) fn leave_depth(&mut self) {
-        self.depth -= 1;
+        Ok(std::mem::DropGuard::new(self, |c| c.depth -= 1))
     }
 
     fn resolve_upvalue(&mut self, level: usize, name: &str) -> Option<UpvalueIdx> {

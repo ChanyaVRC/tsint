@@ -1,9 +1,9 @@
 //! 正規表現実行器（明示スタック＋アンドゥログによるバックトラッキング）。
 
-use super::charclass::{char_eq, is_line_terminator, is_word, CharClass};
+use super::RegexError;
+use super::charclass::{CharClass, char_eq, is_line_terminator, is_word};
 use super::compiler::{AtomMatcher, Inst};
 use super::parser::{LookaheadKind, WordBoundary};
-use super::RegexError;
 
 /// 壊滅的バックトラック対策のデフォルト上限。超過時は `RegexError` を返す。
 pub(super) const DEFAULT_MAX_STEPS: u64 = 2_000_000;

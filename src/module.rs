@@ -34,7 +34,7 @@ use crate::compiler::{self, CompileError};
 use crate::hash::FastHashMap;
 use crate::value::Value;
 use crate::vm::ModuleTaskState;
-use crate::{parse_module, Interpreter, ParseError};
+use crate::{Interpreter, ParseError, parse_module};
 
 /// ホストが提供する resolver/loader フック。
 ///

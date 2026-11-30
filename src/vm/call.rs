@@ -7,7 +7,7 @@ use crate::value::*;
 
 use super::props::kind_tag_of;
 use super::{
-    CallOutcome, KindTag, RunOutcome, StackCalleeSlot, Vm, MAX_CALL_FRAMES, MAX_NATIVE_CALL_DEPTH,
+    CallOutcome, KindTag, MAX_CALL_FRAMES, MAX_NATIVE_CALL_DEPTH, RunOutcome, StackCalleeSlot, Vm,
 };
 
 impl Vm {
@@ -347,9 +347,13 @@ impl Vm {
         }
         self.native_call_depth += 1;
         self.rust_call_depth += 1;
-        let r = self.run_until(depth_before);
-        self.rust_call_depth -= 1;
-        self.native_call_depth -= 1;
+        let r = {
+            let mut vm = std::mem::DropGuard::new(&mut *self, |vm| {
+                vm.rust_call_depth -= 1;
+                vm.native_call_depth -= 1;
+            });
+            vm.run_until(depth_before)
+        };
         match r {
             Ok(RunOutcome::Value(v)) => Ok(v),
             Ok(RunOutcome::Suspended) => {

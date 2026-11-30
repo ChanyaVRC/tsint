@@ -14,10 +14,10 @@ pub fn is_callable(v: &Value) -> bool {
 }
 
 pub fn array_values(v: &Value) -> Vec<Value> {
-    if let Value::Object(o) = v {
-        if let ObjKind::Array(items) = &o.borrow().kind {
-            return items.clone();
-        }
+    if let Value::Object(o) = v
+        && let ObjKind::Array(items) = &o.borrow().kind
+    {
+        return items.clone();
     }
     Vec::new()
 }
@@ -153,8 +153,28 @@ pub(crate) fn with_str_buf_rc(f: impl FnOnce(&mut String)) -> Rc<str> {
     })
 }
 
+/// `f64` が `i64` へ精度欠落なく整数変換できる場合のみスタックバッファへ文字列化する。
+#[inline]
+pub(crate) fn try_format_fast_int(n: f64, buf: &mut std::fmt::NumBuffer<i64>) -> Option<&str> {
+    if n == 0.0 {
+        return Some("0");
+    }
+    if n.abs() < FAST_INT_FORMAT_LIMIT {
+        let i = n as i64;
+        if (i as f64) == n {
+            return Some(i.format_into(buf));
+        }
+    }
+    None
+}
+
 pub(crate) fn number_to_js_string_into(n: f64, out: &mut String) {
     use std::fmt::Write;
+    let mut buf = std::fmt::NumBuffer::new();
+    if let Some(s) = try_format_fast_int(n, &mut buf) {
+        out.push_str(s);
+        return;
+    }
     if n.is_nan() {
         out.push_str("NaN");
         return;
@@ -165,14 +185,6 @@ pub(crate) fn number_to_js_string_into(n: f64, out: &mut String) {
         } else {
             out.push_str("-Infinity");
         }
-        return;
-    }
-    if n == 0.0 {
-        out.push('0');
-        return;
-    }
-    if n.fract() == 0.0 && n.abs() < FAST_INT_FORMAT_LIMIT {
-        let _ = write!(out, "{}", n as i64);
         return;
     }
     let start = out.len();
@@ -192,6 +204,10 @@ pub(crate) fn number_to_js_string_into(n: f64, out: &mut String) {
 }
 
 pub fn number_to_js_string(n: f64) -> String {
+    let mut buf = std::fmt::NumBuffer::new();
+    if let Some(s) = try_format_fast_int(n, &mut buf) {
+        return s.to_owned();
+    }
     let mut s = String::new();
     number_to_js_string_into(n, &mut s);
     s
@@ -246,15 +262,17 @@ fn to_string_into_inner(v: &Value, out: &mut String, visited: &mut Vec<usize>, d
                         return;
                     }
                     visited.push(ptr);
+                    let mut visited = std::mem::DropGuard::new(visited, |v| {
+                        v.pop();
+                    });
                     for (i, it) in items.iter().enumerate() {
                         if i > 0 {
                             out.push(',');
                         }
                         if !matches!(it, Value::Undefined | Value::Null | Value::Uninit) {
-                            to_string_into_inner(it, out, visited, depth + 1);
+                            to_string_into_inner(it, out, &mut visited, depth + 1);
                         }
                     }
-                    visited.pop();
                 }
                 ObjKind::Function(f) => {
                     let _ = write!(out, "function {}() {{ [native code] }}", f.name);
@@ -293,20 +311,22 @@ fn to_string_into_inner(v: &Value, out: &mut String, visited: &mut Vec<usize>, d
                         return;
                     }
                     visited.push(ptr);
+                    let mut visited = std::mem::DropGuard::new(visited, |v| {
+                        v.pop();
+                    });
                     match &pd.state {
                         PromiseState::Pending => out.push_str("Promise { <pending> }"),
                         PromiseState::Fulfilled(v) => {
                             out.push_str("Promise { ");
-                            to_string_into_inner(v, out, visited, depth + 1);
+                            to_string_into_inner(v, out, &mut visited, depth + 1);
                             out.push_str(" }");
                         }
                         PromiseState::Rejected(v) => {
                             out.push_str("Promise { <rejected> ");
-                            to_string_into_inner(v, out, visited, depth + 1);
+                            to_string_into_inner(v, out, &mut visited, depth + 1);
                             out.push_str(" }");
                         }
                     }
-                    visited.pop();
                 }
             }
         }
@@ -327,6 +347,38 @@ pub fn to_property_key_string(v: &Value) -> String {
         Value::Str(s) => s.to_string(),
         Value::Number(n) => number_to_js_string(*n),
         other => to_string_basic(other),
+    }
+}
+
+#[inline]
+pub(crate) fn to_property_key_rc(v: &Value) -> Rc<str> {
+    match v {
+        Value::Str(s) => s.clone(),
+        Value::Number(n) => {
+            let mut buf = std::fmt::NumBuffer::new();
+            if let Some(s) = try_format_fast_int(*n, &mut buf) {
+                Rc::from(s)
+            } else {
+                with_str_buf_rc(|out| number_to_js_string_into(*n, out))
+            }
+        }
+        other => with_str_buf_rc(|out| to_string_into(other, out)),
+    }
+}
+
+#[inline]
+pub(crate) fn with_property_key_str<R>(v: &Value, f: impl FnOnce(&str) -> R) -> R {
+    match v {
+        Value::Str(s) => f(s),
+        Value::Number(n) => {
+            let mut buf = std::fmt::NumBuffer::new();
+            if let Some(s) = try_format_fast_int(*n, &mut buf) {
+                f(s)
+            } else {
+                f(&number_to_js_string(*n))
+            }
+        }
+        other => f(&to_string_basic(other)),
     }
 }
 

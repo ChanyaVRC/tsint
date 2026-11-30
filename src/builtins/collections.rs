@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::{arg, arg_ref, lookup_method};
 use crate::value::*;
-use crate::vm::{array_values, Vm};
+use crate::vm::{Vm, array_values};
 
 const MAP_METHODS: &[(&str, usize)] = &[
     ("get", 1),
@@ -35,14 +35,14 @@ pub(super) fn install_map_set_ctors(vm: &mut Vm) {
         BuiltinCtorTag::Map,
         Rc::new(|vm, _this, args| {
             let mut data = MapData::default();
-            if let Some(it) = args.first() {
-                if !it.is_nullish() {
-                    for pair in vm.materialize_iter_array(it)? {
-                        let pv = array_values(&pair);
-                        let k = pv.first().cloned().unwrap_or(Value::Undefined);
-                        let val = pv.get(1).cloned().unwrap_or(Value::Undefined);
-                        data.set(k, val);
-                    }
+            if let Some(it) = args.first()
+                && !it.is_nullish()
+            {
+                for pair in vm.materialize_iter_array(it)? {
+                    let pv = array_values(&pair);
+                    let k = pv.first().cloned().unwrap_or(Value::Undefined);
+                    let val = pv.get(1).cloned().unwrap_or(Value::Undefined);
+                    data.set(k, val);
                 }
             }
             Ok(vm.alloc_obj(ObjData::new(ObjKind::Map(Box::new(data)))))
@@ -55,11 +55,11 @@ pub(super) fn install_map_set_ctors(vm: &mut Vm) {
         BuiltinCtorTag::Set,
         Rc::new(|vm, _this, args| {
             let mut data = SetData::default();
-            if let Some(it) = args.first() {
-                if !it.is_nullish() {
-                    for v in vm.materialize_iter_array(it)? {
-                        data.add(v);
-                    }
+            if let Some(it) = args.first()
+                && !it.is_nullish()
+            {
+                for v in vm.materialize_iter_array(it)? {
+                    data.add(v);
                 }
             }
             Ok(vm.alloc_obj(ObjData::new(ObjKind::Set(Box::new(data)))))
@@ -70,40 +70,40 @@ pub(super) fn install_map_set_ctors(vm: &mut Vm) {
 
 #[inline]
 fn with_map_ref<T>(this: &Value, f: impl FnOnce(&MapData) -> T) -> Option<T> {
-    if let Value::Object(o) = this {
-        if let ObjKind::Map(m) = &o.borrow().kind {
-            return Some(f(m));
-        }
+    if let Value::Object(o) = this
+        && let ObjKind::Map(m) = &o.borrow().kind
+    {
+        return Some(f(m));
     }
     None
 }
 
 #[inline]
 fn with_map_mut<T>(this: &Value, f: impl FnOnce(&mut MapData) -> T) -> Option<T> {
-    if let Value::Object(o) = this {
-        if let ObjKind::Map(m) = &mut o.borrow_mut().kind {
-            return Some(f(m));
-        }
+    if let Value::Object(o) = this
+        && let ObjKind::Map(m) = &mut o.borrow_mut().kind
+    {
+        return Some(f(m));
     }
     None
 }
 
 #[inline]
 fn with_set_ref<T>(this: &Value, f: impl FnOnce(&SetData) -> T) -> Option<T> {
-    if let Value::Object(o) = this {
-        if let ObjKind::Set(s) = &o.borrow().kind {
-            return Some(f(s));
-        }
+    if let Value::Object(o) = this
+        && let ObjKind::Set(s) = &o.borrow().kind
+    {
+        return Some(f(s));
     }
     None
 }
 
 #[inline]
 fn with_set_mut<T>(this: &Value, f: impl FnOnce(&mut SetData) -> T) -> Option<T> {
-    if let Value::Object(o) = this {
-        if let ObjKind::Set(s) = &mut o.borrow_mut().kind {
-            return Some(f(s));
-        }
+    if let Value::Object(o) = this
+        && let ObjKind::Set(s) = &mut o.borrow_mut().kind
+    {
+        return Some(f(s));
     }
     None
 }

@@ -6,14 +6,15 @@
 //! トップレベル await が保留されたまま `run_event_loop` で駆動を続けられる
 //! ことを確認する。
 
+use std::assert_matches;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use tsint::Interpreter;
 use tsint::module::{ModuleError, ModuleHost, ModuleOutcome};
 use tsint::value::{PropSlot, Value};
 use tsint::vm::{HostPromise, PumpState};
-use tsint::Interpreter;
 
 struct MapHost(HashMap<&'static str, &'static str>);
 
@@ -34,10 +35,10 @@ impl ModuleHost for MapHost {
 }
 
 fn field(v: &Value, name: &str) -> Value {
-    if let Value::Object(o) = v {
-        if let Some(PropSlot::Value(val)) = o.borrow().props.get(name) {
-            return val.clone();
-        }
+    if let Value::Object(o) = v
+        && let Some(PropSlot::Value(val)) = o.borrow().props.get(name)
+    {
+        return val.clone();
     }
     Value::Undefined
 }
@@ -106,7 +107,7 @@ fn named_reexport_from_forwards_value() {
     let mut interp = Interpreter::new();
     let exports = settle(interp.run_module_graph("entry", &host).unwrap());
     let seen = &exports.iter().find(|(n, _)| &**n == "seen").unwrap().1;
-    assert!(matches!(seen, Value::Number(n) if *n == 1.0));
+    assert_matches!(seen, Value::Number(n) if *n == 1.0);
 }
 
 #[test]
@@ -125,7 +126,7 @@ fn export_star_as_namespace_forwards_whole_module() {
     let mut interp = Interpreter::new();
     let exports = settle(interp.run_module_graph("entry", &host).unwrap());
     let sum = &exports.iter().find(|(n, _)| &**n == "sum").unwrap().1;
-    assert!(matches!(sum, Value::Number(n) if *n == 3.0));
+    assert_matches!(sum, Value::Number(n) if *n == 3.0);
 }
 
 #[test]
@@ -147,7 +148,7 @@ fn export_star_bare_forwards_all_named_exports_excluding_default() {
     let mut interp = Interpreter::new();
     let exports = settle(interp.run_module_graph("entry", &host).unwrap());
     let sum = &exports.iter().find(|(n, _)| &**n == "sum").unwrap().1;
-    assert!(matches!(sum, Value::Number(n) if *n == 3.0));
+    assert_matches!(sum, Value::Number(n) if *n == 3.0);
 }
 
 #[test]
@@ -162,7 +163,7 @@ fn import_type_only_does_not_require_module_to_exist() {
     let mut interp = Interpreter::new();
     let exports = settle(interp.run_module_graph("entry", &host).unwrap());
     let ok = &exports.iter().find(|(n, _)| &**n == "ok").unwrap().1;
-    assert!(matches!(ok, Value::Number(n) if *n == 1.0));
+    assert_matches!(ok, Value::Number(n) if *n == 1.0);
 }
 
 #[test]
@@ -177,7 +178,7 @@ fn export_type_only_from_does_not_require_module_to_exist() {
     let mut interp = Interpreter::new();
     let exports = settle(interp.run_module_graph("entry", &host).unwrap());
     let ok = &exports.iter().find(|(n, _)| &**n == "ok").unwrap().1;
-    assert!(matches!(ok, Value::Number(n) if *n == 2.0));
+    assert_matches!(ok, Value::Number(n) if *n == 2.0);
 }
 
 #[test]
@@ -204,7 +205,7 @@ fn mixed_value_and_type_named_imports_ignore_the_undefined_type_bindings() {
     let mut interp = Interpreter::new();
     let exports = settle(interp.run_module_graph("entry", &host).unwrap());
     let result = &exports.iter().find(|(n, _)| &**n == "result").unwrap().1;
-    assert!(matches!(result, Value::Number(n) if *n == 7.0));
+    assert_matches!(result, Value::Number(n) if *n == 7.0);
 }
 
 #[test]
@@ -232,7 +233,7 @@ fn dependency_module_is_evaluated_exactly_once_even_with_diamond_imports() {
     let lines = capture_lines(&mut interp);
     let exports = settle(interp.run_module_graph("entry", &host).unwrap());
     let sum = &exports.iter().find(|(n, _)| &**n == "sum").unwrap().1;
-    assert!(matches!(sum, Value::Number(n) if *n == 20.0));
+    assert_matches!(sum, Value::Number(n) if *n == 20.0);
     assert_eq!(&*lines.borrow(), &["evaluating shared"]);
 }
 
@@ -274,13 +275,10 @@ fn circular_value_import_sees_undefined_for_not_yet_populated_export() {
     // まだ空の a の名前空間を見る -> bSeenFromB は undefined。b は評価完了して
     // bValue=2 を返す -> a の aSeenFromA は 2 になる。
     let items = tsint::vm::array_values(results);
-    assert!(
-        matches!(&items[0], Value::Number(n) if *n == 2.0),
-        "aSeenFromA"
-    );
-    assert!(matches!(&items[1], Value::Number(n) if *n == 1.0), "aValue");
-    assert!(matches!(&items[2], Value::Undefined), "bSeenFromB");
-    assert!(matches!(&items[3], Value::Number(n) if *n == 2.0), "bValue");
+    assert_matches!(&items[0], Value::Number(n) if *n == 2.0, "aSeenFromA");
+    assert_matches!(&items[1], Value::Number(n) if *n == 1.0, "aValue");
+    assert_matches!(&items[2], Value::Undefined, "bSeenFromB");
+    assert_matches!(&items[3], Value::Number(n) if *n == 2.0, "bValue");
 }
 
 #[test]
@@ -291,10 +289,10 @@ fn unresolvable_specifier_is_a_clear_module_error() {
     )]));
     let mut interp = Interpreter::new();
     let err = interp.run_module_graph("entry", &host).unwrap_err();
-    match err {
-        ModuleError::Resolve { specifier, .. } => assert_eq!(specifier, "totally-missing"),
-        other => panic!("Resolve エラーを期待: {other}"),
-    }
+    assert_matches!(
+        err,
+        ModuleError::Resolve { specifier, .. } if specifier == "totally-missing"
+    );
 }
 
 #[test]
@@ -305,13 +303,11 @@ fn runtime_error_in_dependency_is_reported_with_its_specifier() {
     ]));
     let mut interp = Interpreter::new();
     let err = interp.run_module_graph("entry", &host).unwrap_err();
-    match err {
-        ModuleError::Runtime { resolved, message } => {
-            assert_eq!(resolved, "broken");
-            assert!(message.contains("boom"), "{message}");
-        }
-        other => panic!("Runtime エラーを期待: {other}"),
-    }
+    assert_matches!(
+        err,
+        ModuleError::Runtime { resolved, message }
+            if resolved == "broken" && message.contains("boom")
+    );
 }
 
 #[test]
@@ -333,7 +329,7 @@ fn entry_module_top_level_await_can_stay_pending_and_is_driven_by_run_event_loop
         "#,
     )]));
     let outcome = interp.run_module_graph("entry", &host).unwrap();
-    assert!(matches!(outcome, ModuleOutcome::Pending));
+    assert_matches!(outcome, ModuleOutcome::Pending);
     assert_eq!(&*lines.borrow(), &["before"]);
     assert_eq!(interp.run_event_loop(), PumpState::Waiting);
 
@@ -355,6 +351,6 @@ fn field_helper_smoke_test_for_object_props() {
             .props
             .set_value(Rc::from("k"), Value::Number(5.0));
     }
-    assert!(matches!(field(&obj, "k"), Value::Number(n) if n == 5.0));
-    assert!(matches!(field(&obj, "missing"), Value::Undefined));
+    assert_matches!(field(&obj, "k"), Value::Number(n) if n == 5.0);
+    assert_matches!(field(&obj, "missing"), Value::Undefined);
 }

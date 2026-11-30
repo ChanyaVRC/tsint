@@ -1,6 +1,6 @@
 //! 文のパース: 宣言・制御構造・class・import/export・TS のアンビエント宣言。
 
-use super::expr::{is_keyword_like, FnNameMode};
+use super::expr::{FnNameMode, is_keyword_like};
 use super::{PResult, Parser, SmallStage};
 use crate::ast::*;
 use crate::lexer::{Punct, TokenKind};
@@ -13,10 +13,7 @@ enum LoopJumpKind {
 
 impl Parser {
     pub(super) fn parse_stmt(&mut self) -> PResult<Stmt> {
-        self.enter_depth()?;
-        let res = self.parse_stmt_inner();
-        self.leave_depth();
-        res
+        self.depth_guard()?.parse_stmt_inner()
     }
 
     fn parse_stmt_inner(&mut self) -> PResult<Stmt> {
@@ -503,8 +500,8 @@ impl Parser {
 
     fn parse_class_member(&mut self) -> PResult<ClassMember> {
         let mut is_static = false;
-        while let Some(word) = self.cur_ident() {
-            let is_modifier = matches!(
+        while let Some(word) = self.cur_ident()
+            && matches!(
                 word,
                 "public"
                     | "private"
@@ -514,15 +511,13 @@ impl Parser {
                     | "override"
                     | "declare"
                     | "static"
-            );
-            if is_modifier && !self.next_token_is_member_boundary() {
-                if word == "static" {
-                    is_static = true;
-                }
-                self.bump();
-                continue;
+            )
+            && !self.next_token_is_member_boundary()
+        {
+            if word == "static" {
+                is_static = true;
             }
-            break;
+            self.bump();
         }
 
         // static 初期化ブロック `static { ... }` は中身ごと読み飛ばす。

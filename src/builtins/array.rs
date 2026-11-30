@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use super::{arg, lookup_method, norm_index};
 use crate::value::*;
-use crate::vm::{array_values, to_number, Vm};
+use crate::vm::{Vm, array_values, to_number};
 
 const ARRAY_METHODS: &[(&str, usize)] = &[
     ("push", 1),
@@ -29,20 +29,20 @@ const ARRAY_METHODS: &[(&str, usize)] = &[
 
 #[inline]
 fn with_array_ref<T>(this: &Value, f: impl FnOnce(&[Value]) -> T) -> Option<T> {
-    if let Value::Object(o) = this {
-        if let ObjKind::Array(items) = &o.borrow().kind {
-            return Some(f(items));
-        }
+    if let Value::Object(o) = this
+        && let ObjKind::Array(items) = &o.borrow().kind
+    {
+        return Some(f(items));
     }
     None
 }
 
 #[inline]
 fn with_array_mut<T>(this: &Value, f: impl FnOnce(&mut Vec<Value>) -> T) -> Option<T> {
-    if let Value::Object(o) = this {
-        if let ObjKind::Array(items) = &mut o.borrow_mut().kind {
-            return Some(f(items));
-        }
+    if let Value::Object(o) = this
+        && let ObjKind::Array(items) = &mut o.borrow_mut().kind
+    {
+        return Some(f(items));
     }
     None
 }
@@ -181,11 +181,11 @@ pub(super) fn call_array_method(
         "concat" => {
             let mut out = array_values(&this);
             for a in args {
-                if let Value::Object(o) = a {
-                    if let ObjKind::Array(items) = &o.borrow().kind {
-                        out.extend_from_slice(items);
-                        continue;
-                    }
+                if let Value::Object(o) = a
+                    && let ObjKind::Array(items) = &o.borrow().kind
+                {
+                    out.extend_from_slice(items);
+                    continue;
                 }
                 out.push(a.clone());
             }
@@ -225,11 +225,11 @@ pub(super) fn call_array_method(
         "flatMap" => {
             let mut out = Vec::new();
             array_iter_cb(vm, &this, arg(args, 0), |_it, r| {
-                if let Value::Object(o) = &r {
-                    if let ObjKind::Array(sub) = &o.borrow().kind {
-                        out.extend_from_slice(sub);
-                        return std::ops::ControlFlow::<()>::Continue(());
-                    }
+                if let Value::Object(o) = &r
+                    && let ObjKind::Array(sub) = &o.borrow().kind
+                {
+                    out.extend_from_slice(sub);
+                    return std::ops::ControlFlow::<()>::Continue(());
                 }
                 out.push(r);
                 std::ops::ControlFlow::<()>::Continue(())
@@ -276,11 +276,7 @@ fn array_from_index(arg: Option<&Value>, len: usize) -> usize {
         len
     } else if t < 0.0 {
         let idx = (len as f64) + t;
-        if idx <= 0.0 {
-            0
-        } else {
-            idx as usize
-        }
+        if idx <= 0.0 { 0 } else { idx as usize }
     } else {
         t as usize
     }

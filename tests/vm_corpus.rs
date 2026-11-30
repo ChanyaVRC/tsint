@@ -13,15 +13,15 @@ mod common;
 
 use std::rc::Rc;
 
+use tsint::Interpreter;
 use tsint::value::{ObjKind, PropSlot, Value};
 use tsint::vm::array_values;
-use tsint::Interpreter;
 
 fn field(v: &Value, name: &str) -> Value {
-    if let Value::Object(o) = v {
-        if let Some(PropSlot::Value(val)) = o.borrow().props.get(name) {
-            return val.clone();
-        }
+    if let Value::Object(o) = v
+        && let Some(PropSlot::Value(val)) = o.borrow().props.get(name)
+    {
+        return val.clone();
     }
     Value::Undefined
 }
@@ -43,10 +43,10 @@ fn as_num(v: &Value) -> f64 {
 }
 
 fn map_entries(v: &Value) -> Vec<(Value, Value)> {
-    if let Value::Object(o) = v {
-        if let ObjKind::Map(m) = &o.borrow().kind {
-            return m.entries.clone();
-        }
+    if let Value::Object(o) = v
+        && let ObjKind::Map(m) = &o.borrow().kind
+    {
+        return m.entries.clone();
     }
     panic!("Map ではありません");
 }

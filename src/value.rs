@@ -207,10 +207,10 @@ impl PropMap {
 
     #[inline]
     pub(crate) fn get_with_hint(&self, key: &Rc<str>, hint: usize) -> Option<(usize, &PropSlot)> {
-        if let Some(Some((k, slot))) = self.entries.get(hint) {
-            if Rc::ptr_eq(k, key) || **k == **key {
-                return Some((hint, slot));
-            }
+        if let Some(Some((k, slot))) = self.entries.get(hint)
+            && (Rc::ptr_eq(k, key) || **k == **key)
+        {
+            return Some((hint, slot));
         }
         let idx = self.find_index_rc(key)?;
         self.entries[idx].as_ref().map(|(_, v)| (idx, v))
@@ -222,10 +222,10 @@ impl PropMap {
         key: &Rc<str>,
         hint: usize,
     ) -> Option<(usize, &mut PropSlot)> {
-        if let Some(Some((k, _))) = self.entries.get(hint) {
-            if Rc::ptr_eq(k, key) || **k == **key {
-                return self.entries[hint].as_mut().map(|(_, v)| (hint, v));
-            }
+        if let Some(Some((k, _))) = self.entries.get(hint)
+            && (Rc::ptr_eq(k, key) || **k == **key)
+        {
+            return self.entries[hint].as_mut().map(|(_, v)| (hint, v));
         }
         let idx = self.find_index_rc(key)?;
         self.entries[idx].as_mut().map(|(_, v)| (idx, v))
@@ -409,27 +409,12 @@ thread_local! {
     static DROPPING: Cell<bool> = const { Cell::new(false) };
 }
 
-struct DropGuard;
-
-impl Drop for DropGuard {
-    fn drop(&mut self) {
-        let _ = DROP_QUEUE.try_with(|q| {
-            if let Ok(mut v) = q.try_borrow_mut() {
-                if v.capacity() > 4096 {
-                    v.shrink_to(1024);
-                }
-            }
-        });
-        let _ = DROPPING.try_with(|d| d.set(false));
-    }
-}
-
 #[inline]
 fn extract_value_obj(v: &mut Value, push: &mut impl FnMut(ObjRef)) {
-    if matches!(v, Value::Object(_)) {
-        if let Value::Object(o) = std::mem::replace(v, Value::Undefined) {
-            push(o);
-        }
+    if matches!(v, Value::Object(_))
+        && let Value::Object(o) = std::mem::replace(v, Value::Undefined)
+    {
+        push(o);
     }
 }
 
@@ -619,18 +604,27 @@ impl Drop for ObjData {
         if already_dropping {
             return;
         }
-        let _guard = DropGuard;
+        let _guard = std::mem::DropGuard::new((), |()| {
+            let _ = DROP_QUEUE.try_with(|q| {
+                if let Ok(mut v) = q.try_borrow_mut()
+                    && v.capacity() > 4096
+                {
+                    v.shrink_to(1024);
+                }
+            });
+            let _ = DROPPING.try_with(|d| d.set(false));
+        });
         loop {
             let next = DROP_QUEUE.try_with(|q| q.borrow_mut().pop()).ok().flatten();
             let Some(obj) = next else {
                 break;
             };
-            if Rc::strong_count(&obj) == 1 {
-                if let Ok(mut b) = obj.try_borrow_mut() {
-                    b.drain_child_objs(&mut |child| {
-                        let _ = DROP_QUEUE.try_with(|q| q.borrow_mut().push(child));
-                    });
-                }
+            if Rc::strong_count(&obj) == 1
+                && let Ok(mut b) = obj.try_borrow_mut()
+            {
+                b.drain_child_objs(&mut |child| {
+                    let _ = DROP_QUEUE.try_with(|q| q.borrow_mut().push(child));
+                });
             }
             drop(obj);
         }
@@ -739,7 +733,7 @@ fn sync_index_after_delete(
 ) {
     if new_len <= MAP_LINEAR_THRESHOLD / 2 {
         *index = None;
-    } else if let Some(ref mut idx_map) = index {
+    } else if let Some(idx_map) = index {
         if idx_map.len() == new_len + 1 {
             idx_map.remove(&MapKey::from_value(key));
             for pos in idx_map.values_mut() {
@@ -764,10 +758,10 @@ pub struct MapData {
 impl MapData {
     #[inline]
     pub fn find(&self, key: &Value) -> Option<usize> {
-        if let Some(ref idx_map) = self.index {
-            if idx_map.len() == self.entries.len() {
-                return idx_map.get(&MapKey::from_value(key)).copied();
-            }
+        if let Some(ref idx_map) = self.index
+            && idx_map.len() == self.entries.len()
+        {
+            return idx_map.get(&MapKey::from_value(key)).copied();
         }
         self.entries
             .iter()
@@ -779,10 +773,10 @@ impl MapData {
     }
 
     pub fn set(&mut self, key: Value, val: Value) {
-        if let Some(ref idx_map) = self.index {
-            if idx_map.len() != self.entries.len() {
-                self.build_index();
-            }
+        if let Some(ref idx_map) = self.index
+            && idx_map.len() != self.entries.len()
+        {
+            self.build_index();
         }
         if let Some(ref mut idx_map) = self.index {
             let mk = MapKey::from_value(&key);
@@ -838,10 +832,10 @@ pub struct SetData {
 impl SetData {
     #[inline]
     pub fn find(&self, v: &Value) -> Option<usize> {
-        if let Some(ref idx_map) = self.index {
-            if idx_map.len() == self.values.len() {
-                return idx_map.get(&MapKey::from_value(v)).copied();
-            }
+        if let Some(ref idx_map) = self.index
+            && idx_map.len() == self.values.len()
+        {
+            return idx_map.get(&MapKey::from_value(v)).copied();
         }
         self.values.iter().position(|x| same_value_zero(x, v))
     }
@@ -851,10 +845,10 @@ impl SetData {
     }
 
     pub fn add(&mut self, v: Value) {
-        if let Some(ref idx_map) = self.index {
-            if idx_map.len() != self.values.len() {
-                self.build_index();
-            }
+        if let Some(ref idx_map) = self.index
+            && idx_map.len() != self.values.len()
+        {
+            self.build_index();
         }
         if let Some(ref mut idx_map) = self.index {
             let mk = MapKey::from_value(&v);
