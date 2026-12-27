@@ -209,16 +209,7 @@ impl Regex {
         let nslots = self.total_slots as usize;
         // 大きな入力での線形走査でステップ上限が誤発火しないよう入力長に比例させる（T-18）。
         let max_steps = DEFAULT_MAX_STEPS.max((chars.len() as u64).saturating_mul(64));
-        let mut exec = Exec::new(
-            &self.prog,
-            &self.classes,
-            chars,
-            self.ignore_case,
-            self.multiline,
-            self.dot_all,
-            max_steps,
-            DEFAULT_MAX_DEPTH,
-        );
+        let mut exec = Exec::new(self, chars, max_steps, DEFAULT_MAX_DEPTH);
         scratch.saved.clear();
         scratch.saved.resize(nslots, None);
         scratch.trail.clear();
