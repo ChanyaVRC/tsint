@@ -45,24 +45,19 @@ pub(super) struct Exec<'a> {
 }
 
 impl<'a> Exec<'a> {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
-        prog: &'a [Inst],
-        classes: &'a [CharClass],
+        re: &'a super::Regex,
         chars: &'a [char],
-        ignore_case: bool,
-        multiline: bool,
-        dot_all: bool,
         max_steps: u64,
         max_depth: usize,
     ) -> Self {
         Exec {
-            prog,
-            classes,
+            prog: &re.prog,
+            classes: &re.classes,
             chars,
-            ignore_case,
-            multiline,
-            dot_all,
+            ignore_case: re.ignore_case,
+            multiline: re.multiline,
+            dot_all: re.dot_all,
             steps: 0,
             max_steps,
             max_depth,

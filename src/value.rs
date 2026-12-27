@@ -164,9 +164,8 @@ const PROP_MAP_LINEAR_THRESHOLD: usize = 16;
 #[derive(Clone, Default)]
 pub struct PropMap {
     entries: Vec<Option<(Rc<str>, PropSlot)>>,
-    // Keep `PropMap` compact (1 pointer width when `None`) for small objects below
-    // `PROP_MAP_LINEAR_THRESHOLD`, which make up the vast majority of JS objects.
-    #[allow(clippy::box_collection)]
+    // Keep `PropMap` compact (1 pointer width when `None`) so `ObjData` stays 64B for small
+    // objects below `PROP_MAP_LINEAR_THRESHOLD`, which make up the vast majority of JS objects.
     index: Option<Box<FastHashMap<Rc<str>, usize>>>,
 }
 
@@ -1285,5 +1284,12 @@ mod tests {
         set.clear();
         assert!(map.entries.is_empty() && map.index.is_none());
         assert!(set.values.is_empty() && set.index.is_none());
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn obj_data_compact_layout() {
+        assert_eq!(std::mem::size_of::<PropMap>(), 32);
+        assert_eq!(std::mem::size_of::<ObjData>(), 64);
     }
 }

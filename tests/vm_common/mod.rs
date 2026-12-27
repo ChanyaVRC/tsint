@@ -1,8 +1,8 @@
 //! T2 (VM) テスト共通ヘルパー。
 //!
-//! 複数のテストバイナリ（vm_basics / vm_corpus / vm_programs）から
-//! `mod.rs` として個別に取り込まれるため、バイナリごとに使わない関数が
-//! あっても dead_code 警告にしない。
+//! 複数のテストバイナリ（fable_regressions / vm_async / vm_basics / vm_programs /
+//! vm_regex）から `mod.rs` として個別に取り込まれるため、バイナリごとに使わない
+//! 関数があっても dead_code 警告にしない。
 
 #![allow(dead_code)]
 
@@ -76,10 +76,6 @@ pub fn as_bool(v: &Value) -> bool {
     }
 }
 
-pub fn is_undefined(v: &Value) -> bool {
-    matches!(v, Value::Undefined)
-}
-
 pub fn is_null(v: &Value) -> bool {
     matches!(v, Value::Null)
 }
@@ -98,17 +94,6 @@ pub fn eval_str(expr: &str) -> String {
 pub fn eval_bool(expr: &str) -> bool {
     let src = format!("export const result = ({expr});");
     as_bool(&export(&run_ok(&src), "result"))
-}
-
-/// 配列 export を `Vec<f64>` として取り出す。
-pub fn as_num_vec(v: &Value) -> Vec<f64> {
-    match v {
-        Value::Object(o) => match &o.borrow().kind {
-            tsint::value::ObjKind::Array(items) => items.iter().map(as_num).collect(),
-            _ => panic!("配列ではありません"),
-        },
-        other => panic!("配列ではありません: {other:?}"),
-    }
 }
 
 pub fn as_str_vec(v: &Value) -> Vec<String> {

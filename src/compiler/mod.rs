@@ -88,10 +88,8 @@ pub(super) struct FuncCtx {
     /// 現在ネストしているループの深さ（T-2 のループ内ブロックスコープ再束縛判定用）。
     pub(super) loop_depth: u32,
     /// 定数表の重複排除キャッシュ（定数が多い関数でのみ遅延確保）。
-    #[allow(clippy::box_collection)]
-    str_consts: Option<Box<FastHashMap<Rc<str>, ConstIdx>>>,
-    #[allow(clippy::box_collection)]
-    num_consts: Option<Box<FastHashMap<u64, ConstIdx>>>,
+    str_consts: Option<FastHashMap<Rc<str>, ConstIdx>>,
+    num_consts: Option<FastHashMap<u64, ConstIdx>>,
 }
 
 impl FuncCtx {
@@ -331,7 +329,7 @@ impl Compiler {
                     map.insert(existing.clone(), i as ConstIdx);
                 }
             }
-            f.str_consts = Some(Box::new(map));
+            f.str_consts = Some(map);
         }
         idx
     }
@@ -365,7 +363,7 @@ impl Compiler {
                     map.insert(existing.to_bits(), i as ConstIdx);
                 }
             }
-            f.num_consts = Some(Box::new(map));
+            f.num_consts = Some(map);
         }
         idx
     }

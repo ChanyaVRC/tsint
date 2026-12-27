@@ -201,13 +201,27 @@ pub(super) fn call_regex_method(
 
 // ---------------- String.prototype.replace(All) の置換テンプレート ----------------
 
-/// `src` の文字範囲 `[a..b]` を `out` へ追記する（ASCII は直接スライスコピー）。
-#[inline]
-fn push_char_range(out: &mut String, src: &str, chars: &[char], a: usize, b: usize) {
-    if src.is_ascii() {
-        out.push_str(&src[a..b]);
-    } else {
-        out.extend(&chars[a..b]);
+/// 正規表現置換で共有する入力文字列とその文字スライス。
+#[derive(Clone, Copy)]
+struct RegexInput<'a> {
+    src: &'a str,
+    chars: &'a [char],
+}
+
+impl RegexInput<'_> {
+    /// 文字範囲 `[a..b]` を `out` へ追記する（ASCII は直接スライスコピー）。
+    #[inline]
+    fn push_range(self, out: &mut String, a: usize, b: usize) {
+        if self.src.is_ascii() {
+            out.push_str(&self.src[a..b]);
+        } else {
+            out.extend(&self.chars[a..b]);
+        }
+    }
+
+    #[inline]
+    fn slice_val(self, a: usize, b: usize) -> Value {
+        slice_to_val(self.src, self.chars, a, b)
     }
 }
 
@@ -274,28 +288,25 @@ fn expand_template_into(
 }
 
 /// 正規表現マッチ 1 件分のコールバック置換を実行して `out` へ追記する。
-#[allow(clippy::too_many_arguments)]
 fn call_regex_replace_cb_into(
     vm: &mut Vm,
     replacement: &Value,
-    whole_input: &str,
-    chars: &[char],
-    start: usize,
-    end: usize,
+    input: RegexInput<'_>,
+    (start, end): (usize, usize),
     ncaptures: usize,
     scratch: &RegexScratch,
     out: &mut String,
 ) -> Result<(), Value> {
     let mut cb_args = Vec::with_capacity(3 + ncaptures);
-    cb_args.push(slice_to_val(whole_input, chars, start, end));
+    cb_args.push(input.slice_val(start, end));
     for gi in 1..=ncaptures {
         cb_args.push(match scratch.group(gi) {
-            Some((a, b)) => slice_to_val(whole_input, chars, a, b),
+            Some((a, b)) => input.slice_val(a, b),
             None => Value::Undefined,
         });
     }
     cb_args.push(Value::Number(start as f64));
-    cb_args.push(Value::str(whole_input));
+    cb_args.push(Value::str(input.src));
     let r = vm.call_value(replacement.clone(), Value::Undefined, &cb_args)?;
     crate::vm::to_string_into(&r, out);
     Ok(())
@@ -367,35 +378,33 @@ pub(super) fn next_search_pos(start: usize, end: usize) -> usize {
     if end == start { end + 1 } else { end }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_regex_replace_loop(
     vm: &mut Vm,
     re: &crate::regex::Regex,
-    src: &str,
-    chars: &[char],
+    input: RegexInput<'_>,
     scratch: &mut RegexScratch,
     global: bool,
     out: &mut String,
-    mut on_match: impl FnMut(&mut Vm, usize, usize, &RegexScratch, &mut String) -> Result<(), Value>,
+    mut on_match: impl FnMut(&mut Vm, (usize, usize), &RegexScratch, &mut String) -> Result<(), Value>,
 ) -> Result<(), Value> {
     let mut pos = 0usize;
     let mut search_from = 0usize;
-    while search_from <= chars.len() {
+    while search_from <= input.chars.len() {
         let Some((start, end)) = re
-            .find_with_scratch(chars, search_from, scratch)
+            .find_with_scratch(input.chars, search_from, scratch)
             .map_err(|e| regex_err(vm, e))?
         else {
             break;
         };
-        push_char_range(out, src, chars, pos, start);
-        on_match(vm, start, end, scratch, out)?;
+        input.push_range(out, pos, start);
+        on_match(vm, (start, end), scratch, out)?;
         pos = end;
         search_from = next_search_pos(start, end);
         if !global {
             break;
         }
     }
-    push_char_range(out, src, chars, pos, chars.len());
+    input.push_range(out, pos, input.chars.len());
     Ok(())
 }
 
@@ -411,6 +420,7 @@ fn string_replace_regex(
         let template = value_as_cow_str(replacement);
         let has_dollar = template.contains('$');
         return with_chars_buf(s, |chars| {
+            let input = RegexInput { src: s, chars };
             let mut err_res: Result<(), Value> = Ok(());
             let rc = with_str_buf_rc(|out| {
                 out.reserve(s.len());
@@ -418,22 +428,21 @@ fn string_replace_regex(
                     run_regex_replace_loop(
                         vm,
                         re,
-                        s,
-                        chars,
+                        input,
                         scratch,
                         global,
                         out,
-                        |_, start, end, sc, dst| {
+                        |_, (start, end), sc, dst| {
                             if has_dollar {
                                 expand_template_into(
                                     &template,
                                     ncap,
-                                    |d| push_char_range(d, s, chars, start, end),
-                                    |d| push_char_range(d, s, chars, 0, start),
-                                    |d| push_char_range(d, s, chars, end, chars.len()),
+                                    |d| input.push_range(d, start, end),
+                                    |d| input.push_range(d, 0, start),
+                                    |d| input.push_range(d, end, input.chars.len()),
                                     |gi, d| {
                                         if let Some((a, b)) = sc.group(gi) {
-                                            push_char_range(d, s, chars, a, b);
+                                            input.push_range(d, a, b);
                                         }
                                     },
                                     dst,
@@ -452,19 +461,20 @@ fn string_replace_regex(
     }
     // コールバック関数は再入し得るためローカル `Vec<char>` と `RegexScratch` を使う
     let chars: Vec<char> = s.chars().collect();
+    let input = RegexInput {
+        src: s,
+        chars: &chars,
+    };
     let mut scratch = RegexScratch::default();
     let mut out = String::with_capacity(s.len());
     run_regex_replace_loop(
         vm,
         re,
-        s,
-        &chars,
+        input,
         &mut scratch,
         global,
         &mut out,
-        |vm, start, end, sc, dst| {
-            call_regex_replace_cb_into(vm, replacement, s, &chars, start, end, ncap, sc, dst)
-        },
+        |vm, span, sc, dst| call_regex_replace_cb_into(vm, replacement, input, span, ncap, sc, dst),
     )?;
     Ok(Value::str(out))
 }
