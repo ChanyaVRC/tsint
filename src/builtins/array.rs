@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use super::{arg, lookup_method, norm_index};
 use crate::value::*;
-use crate::vm::{Vm, array_values, to_number};
+use crate::vm::{MAX_ARRAY_LEN, Vm, to_number};
 
 const ARRAY_METHODS: &[(&str, usize)] = &[
     ("push", 1),
@@ -59,6 +59,10 @@ pub(super) fn call_array_method(
 ) -> Option<Result<Value, Value>> {
     Some(match name {
         "push" => {
+            let cur_len = with_array_ref(&this, <[Value]>::len).unwrap_or(0);
+            if let Err(e) = vm.check_array_len(cur_len.saturating_add(args.len())) {
+                return Some(Err(e));
+            }
             let len = with_array_mut(&this, |items| {
                 items.extend_from_slice(args);
                 items.len()
@@ -79,10 +83,12 @@ pub(super) fn call_array_method(
         .flatten()
         .unwrap_or(Value::Undefined)),
         "unshift" => {
+            let cur_len = with_array_ref(&this, <[Value]>::len).unwrap_or(0);
+            if let Err(e) = vm.check_array_len(cur_len.saturating_add(args.len())) {
+                return Some(Err(e));
+            }
             let len = with_array_mut(&this, |items| {
-                for (i, a) in args.iter().enumerate() {
-                    items.insert(i, a.clone());
-                }
+                items.splice(0..0, args.iter().cloned());
                 items.len()
             })
             .unwrap_or(0);
@@ -102,25 +108,7 @@ pub(super) fn call_array_method(
             .unwrap_or_default();
             Ok(vm.alloc_array(out))
         }
-        "splice" => {
-            let removed = with_array_mut(&this, |items| {
-                let len = items.len() as i64;
-                let start = norm_index(args.first(), 0, len).clamp(0, len) as usize;
-                let del_count = match args.get(1) {
-                    Some(Value::Number(n)) => (*n as i64).clamp(0, len - start as i64) as usize,
-                    _ => items.len() - start,
-                };
-                let mut rest = items.split_off(start.min(items.len()));
-                let removed: Vec<Value> = rest.drain(0..del_count.min(rest.len())).collect();
-                for (i, v) in args.iter().skip(2).enumerate() {
-                    items.insert(start + i, v.clone());
-                }
-                items.append(&mut rest);
-                removed
-            })
-            .unwrap_or_default();
-            Ok(vm.alloc_array(removed))
-        }
+        "splice" => array_splice(vm, &this, args),
         "join" => {
             let sep = match args.first() {
                 Some(Value::Undefined) | None => Cow::Borrowed(","),
@@ -178,19 +166,7 @@ pub(super) fn call_array_method(
             .unwrap_or(false);
             Ok(Value::Bool(found))
         }
-        "concat" => {
-            let mut out = array_values(&this);
-            for a in args {
-                if let Value::Object(o) = a
-                    && let ObjKind::Array(items) = &o.borrow().kind
-                {
-                    out.extend_from_slice(items);
-                    continue;
-                }
-                out.push(a.clone());
-            }
-            Ok(vm.alloc_array(out))
-        }
+        "concat" => array_concat(vm, &this, args),
         "map" => {
             let len = with_array_ref(&this, <[Value]>::len).unwrap_or(0);
             let mut out = Vec::with_capacity(len);
@@ -222,20 +198,7 @@ pub(super) fn call_array_method(
             }
         })
         .map(|found| found.unwrap_or(Value::Undefined)),
-        "flatMap" => {
-            let mut out = Vec::new();
-            array_iter_cb(vm, &this, arg(args, 0), |_it, r| {
-                if let Value::Object(o) = &r
-                    && let ObjKind::Array(sub) = &o.borrow().kind
-                {
-                    out.extend_from_slice(sub);
-                    return std::ops::ControlFlow::<()>::Continue(());
-                }
-                out.push(r);
-                std::ops::ControlFlow::<()>::Continue(())
-            })
-            .map(|_| vm.alloc_array(out))
-        }
+        "flatMap" => array_flat_map(vm, &this, args),
         "some" => array_iter_cb(vm, &this, arg(args, 0), |_it, hit| {
             if hit.to_bool() {
                 std::ops::ControlFlow::Break(true)
@@ -254,6 +217,96 @@ pub(super) fn call_array_method(
         .map(|ok| Value::Bool(ok.unwrap_or(true))),
         _ => return None,
     })
+}
+
+fn array_splice(vm: &mut Vm, this: &Value, args: &[Value]) -> Result<Value, Value> {
+    let cur_len = with_array_ref(this, <[Value]>::len).unwrap_or(0);
+    let len = cur_len as i64;
+    let start = norm_index(args.first(), 0, len).clamp(0, len) as usize;
+    let avail = cur_len - start;
+    let del_count = match args.get(1) {
+        None => avail,
+        Some(v) => {
+            let n = to_number(v);
+            if n.is_nan() || n <= 0.0 {
+                0
+            } else if n >= avail as f64 {
+                avail
+            } else {
+                n.trunc() as usize
+            }
+        }
+    };
+    let insert_count = args.len().saturating_sub(2);
+    vm.check_array_len((cur_len - del_count).saturating_add(insert_count))?;
+    let removed = with_array_mut(this, |items| {
+        let mut rest = items.split_off(start.min(items.len()));
+        let removed: Vec<Value> = rest.drain(0..del_count.min(rest.len())).collect();
+        items.extend(args.iter().skip(2).cloned());
+        items.append(&mut rest);
+        removed
+    })
+    .unwrap_or_default();
+    Ok(vm.alloc_array(removed))
+}
+
+fn array_concat(vm: &mut Vm, this: &Value, args: &[Value]) -> Result<Value, Value> {
+    let mut total = with_array_ref(this, <[Value]>::len).unwrap_or(0);
+    for a in args {
+        let add = if let Value::Object(o) = a
+            && let ObjKind::Array(items) = &o.borrow().kind
+        {
+            items.len()
+        } else {
+            1
+        };
+        total = total.saturating_add(add);
+        vm.check_array_len(total)?;
+    }
+    let mut out = Vec::with_capacity(total);
+    with_array_ref(this, |items| out.extend_from_slice(items));
+    for a in args {
+        if let Value::Object(o) = a
+            && let ObjKind::Array(items) = &o.borrow().kind
+        {
+            out.extend_from_slice(items);
+            continue;
+        }
+        out.push(a.clone());
+    }
+    Ok(vm.alloc_array(out))
+}
+
+fn array_flat_map(vm: &mut Vm, this: &Value, args: &[Value]) -> Result<Value, Value> {
+    let mut out = Vec::new();
+    let mut overflow = false;
+    match array_iter_cb(vm, this, arg(args, 0), |_it, r| {
+        let add = if let Value::Object(o) = &r
+            && let ObjKind::Array(sub) = &o.borrow().kind
+        {
+            sub.len()
+        } else {
+            1
+        };
+        if out.len().saturating_add(add) > MAX_ARRAY_LEN {
+            overflow = true;
+            return std::ops::ControlFlow::Break(());
+        }
+        if let Value::Object(o) = &r
+            && let ObjKind::Array(sub) = &o.borrow().kind
+        {
+            out.extend_from_slice(sub);
+            return std::ops::ControlFlow::Continue(());
+        }
+        out.push(r);
+        std::ops::ControlFlow::Continue(())
+    }) {
+        Err(e) => Err(e),
+        Ok(_) if overflow => Err(vm.range_error(format!(
+            "Invalid array length: 上限 ({MAX_ARRAY_LEN}) を超えています"
+        ))),
+        Ok(_) => Ok(vm.alloc_array(out)),
+    }
 }
 
 /// `Array.prototype.{indexOf, includes}` の第 2 引数 `fromIndex` を正規化する（T-14）。

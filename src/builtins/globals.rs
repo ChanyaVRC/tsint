@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::{arg, arg_ref, define_props_obj, native, set_props, value_as_cow_str};
 use crate::value::*;
 use crate::vm::{
-    MAX_ARRAY_LEN, Vm, is_internal_prop_key, own_enumerable_keys, to_int32, to_number,
+    MAX_ARRAY_LEN, Vm, own_enumerable_key_rcs, own_enumerable_keys, to_int32, to_number,
     to_string_into,
 };
 
@@ -67,42 +67,30 @@ pub(super) fn install_object(vm: &mut Vm) {
             (
                 "values",
                 native("values", 1, |vm, _this, args| {
-                    Ok(vm.alloc_array(own_enumerable_values(arg_ref(args, 0))))
+                    let vals = own_enumerable_values(vm, arg_ref(args, 0))?;
+                    Ok(vm.alloc_array(vals))
                 }),
             ),
             (
                 "entries",
                 native("entries", 1, |vm, _this, args| {
-                    let pairs = own_enumerable_entries(vm, arg_ref(args, 0));
+                    let pairs = own_enumerable_entries(vm, arg_ref(args, 0))?;
                     Ok(vm.alloc_array(pairs))
                 }),
             ),
             (
                 "assign",
-                native("assign", 2, |_vm, _this, args| {
+                native("assign", 2, |vm, _this, args| {
                     let target = arg(args, 0);
-                    let Value::Object(t) = &target else {
+                    if !matches!(&target, Value::Object(_)) {
                         return Ok(target);
-                    };
+                    }
                     for src in &args[1.min(args.len())..] {
-                        if let Value::Object(s) = src {
-                            if Rc::ptr_eq(t, s) {
-                                continue;
-                            }
-                            let entries: Vec<(Rc<str>, Value)> = s
-                                .borrow()
-                                .props
-                                .iter()
-                                .filter_map(|(k, slot)| match slot {
-                                    PropSlot::Value(v) if !is_internal_prop_key(k) => {
-                                        Some((k.clone(), v.clone()))
-                                    }
-                                    _ => None,
-                                })
-                                .collect();
-                            let mut tb = t.borrow_mut();
-                            for (k, v) in entries {
-                                tb.props.set_value(k, v);
+                        if matches!(src, Value::Object(_)) {
+                            let keys = own_enumerable_key_rcs(src);
+                            for k in keys {
+                                let val = vm.get_prop(src, &k)?;
+                                vm.set_prop_rc(&target, &k, val)?;
                             }
                         }
                     }
@@ -114,58 +102,23 @@ pub(super) fn install_object(vm: &mut Vm) {
     vm.define_global("Object", obj_ctor);
 }
 
-fn own_enumerable_entries(vm: &Vm, v: &Value) -> Vec<Value> {
-    match v {
-        Value::Object(o) => {
-            let b = o.borrow();
-            match &b.kind {
-                ObjKind::Array(items) => {
-                    let mut buf = std::fmt::NumBuffer::new();
-                    items
-                        .iter()
-                        .enumerate()
-                        .map(|(i, val)| {
-                            vm.alloc_array(vec![
-                                Value::Str(Rc::from(i.format_into(&mut buf))),
-                                val.clone(),
-                            ])
-                        })
-                        .collect()
-                }
-                _ => b
-                    .props
-                    .iter()
-                    .filter_map(|(k, s)| match s {
-                        PropSlot::Value(val) if !is_internal_prop_key(k) => {
-                            Some(vm.alloc_array(vec![Value::Str(k.clone()), val.clone()]))
-                        }
-                        _ => None,
-                    })
-                    .collect(),
-            }
-        }
-        _ => Vec::new(),
+fn own_enumerable_entries(vm: &mut Vm, v: &Value) -> Result<Vec<Value>, Value> {
+    let keys = own_enumerable_key_rcs(v);
+    let mut out = Vec::with_capacity(keys.len());
+    for k in keys {
+        let val = vm.get_prop(v, &k)?;
+        out.push(vm.alloc_array(vec![Value::Str(k), val]));
     }
+    Ok(out)
 }
 
-fn own_enumerable_values(v: &Value) -> Vec<Value> {
-    match v {
-        Value::Object(o) => {
-            let b = o.borrow();
-            match &b.kind {
-                ObjKind::Array(items) => items.clone(),
-                _ => b
-                    .props
-                    .iter()
-                    .filter_map(|(k, s)| match s {
-                        PropSlot::Value(v) if !is_internal_prop_key(k) => Some(v.clone()),
-                        _ => None,
-                    })
-                    .collect(),
-            }
-        }
-        _ => Vec::new(),
+fn own_enumerable_values(vm: &mut Vm, v: &Value) -> Result<Vec<Value>, Value> {
+    let keys = own_enumerable_key_rcs(v);
+    let mut out = Vec::with_capacity(keys.len());
+    for k in keys {
+        out.push(vm.get_prop(v, &k)?);
     }
+    Ok(out)
 }
 
 // =====================================================================
@@ -322,11 +275,18 @@ pub(super) fn install_globals_misc(vm: &mut Vm) {
         1,
         Rc::new(|_vm, _this, args| {
             let s = value_as_cow_str(arg_ref(args, 0));
-            let t = s.trim();
+            let t = s.trim_start();
             let bytes = t.as_bytes();
             let mut end = 0usize;
             if matches!(bytes.first(), Some(b'-' | b'+')) {
                 end += 1;
+            }
+            if t[end..].starts_with("Infinity") {
+                return Ok(Value::Number(if bytes.first() == Some(&b'-') {
+                    f64::NEG_INFINITY
+                } else {
+                    f64::INFINITY
+                }));
             }
             let mut seen_dot = false;
             let mut seen_digit = false;
@@ -343,6 +303,19 @@ pub(super) fn install_globals_misc(vm: &mut Vm) {
             }
             if !seen_digit {
                 return Ok(Value::Number(f64::NAN));
+            }
+            if matches!(bytes.get(end), Some(b'e' | b'E')) {
+                let mut exp_end = end + 1;
+                if matches!(bytes.get(exp_end), Some(b'+' | b'-')) {
+                    exp_end += 1;
+                }
+                let exp_digits_start = exp_end;
+                while matches!(bytes.get(exp_end), Some(b'0'..=b'9')) {
+                    exp_end += 1;
+                }
+                if exp_end > exp_digits_start {
+                    end = exp_end;
+                }
             }
             Ok(Value::Number(t[..end].parse::<f64>().unwrap_or(f64::NAN)))
         }),

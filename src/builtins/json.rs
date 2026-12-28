@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use super::{define_props_obj, native, value_as_cow_str};
 use crate::value::*;
-use crate::vm::{Vm, is_internal_prop_key, number_to_js_string_into, with_str_buf_rc};
+use crate::vm::{
+    MAX_STRING_BYTES, Vm, is_internal_prop_key, number_to_js_string_into, with_str_buf_rc,
+};
 
 /// `f64` で正確に表現できる JSON 整数桁数の高速パス上限。
 const FAST_INT_MAX_DIGITS: usize = 15;
@@ -19,6 +21,7 @@ thread_local! {
 enum JsonStringifyErr {
     Circular,
     MaxDepth,
+    MaxBytes,
 }
 
 pub(super) fn install_json(vm: &mut Vm) {
@@ -54,6 +57,9 @@ pub(super) fn install_json(vm: &mut Vm) {
                                     json_stringify_into(target, &indent_str, 0, &mut local, out);
                             }
                         });
+                        if !matches!(result, Ok(true)) {
+                            out.clear();
+                        }
                     });
                     match result {
                         Ok(true) => Ok(Value::Str(rc)),
@@ -64,6 +70,9 @@ pub(super) fn install_json(vm: &mut Vm) {
                         Err(JsonStringifyErr::MaxDepth) => {
                             Err(vm.range_error("Maximum JSON serialization depth exceeded"))
                         }
+                        Err(JsonStringifyErr::MaxBytes) => Err(vm.range_error(format!(
+                            "JSON.stringify の結果文字列長が上限 ({MAX_STRING_BYTES}B) を超えています"
+                        ))),
                     }
                 }),
             ),
@@ -128,6 +137,9 @@ fn json_stringify_into(
     visited: &mut Vec<usize>,
     out: &mut String,
 ) -> Result<bool, JsonStringifyErr> {
+    if out.len() > MAX_STRING_BYTES {
+        return Err(JsonStringifyErr::MaxBytes);
+    }
     match v {
         Value::Undefined | Value::Uninit => Ok(false),
         Value::Null => {
@@ -147,7 +159,13 @@ fn json_stringify_into(
             Ok(true)
         }
         Value::Str(s) => {
+            if out.len().saturating_add(s.len()).saturating_add(2) > MAX_STRING_BYTES {
+                return Err(JsonStringifyErr::MaxBytes);
+            }
             json_quote_into(s, out);
+            if out.len() > MAX_STRING_BYTES {
+                return Err(JsonStringifyErr::MaxBytes);
+            }
             Ok(true)
         }
         Value::Object(o) => {
@@ -192,6 +210,9 @@ fn json_stringify_into(
                             if !json_stringify_into(it, indent, depth + 1, &mut visited, out)? {
                                 out.push_str("null");
                             }
+                            if out.len() > MAX_STRING_BYTES {
+                                return Err(JsonStringifyErr::MaxBytes);
+                            }
                         }
                         if !indent.is_empty() {
                             out.push('\n');
@@ -224,6 +245,9 @@ fn json_stringify_into(
                         out.push(':');
                         if json_stringify_into(val, indent, depth + 1, &mut visited, out)? {
                             count += 1;
+                            if out.len() > MAX_STRING_BYTES {
+                                return Err(JsonStringifyErr::MaxBytes);
+                            }
                         } else {
                             out.truncate(entry_mark);
                         }

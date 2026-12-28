@@ -9,9 +9,9 @@ impl Parser {
     /// 必要に応じて `= expr` を読んで `Pattern::Assign` にラップする）。
     pub(super) fn parse_binding_pattern(&mut self) -> PResult<Pattern> {
         if self.is_punct(Punct::LBrace) {
-            self.parse_object_pattern()
+            self.depth_guard()?.parse_object_pattern()
         } else if self.is_punct(Punct::LBracket) {
-            self.parse_array_pattern()
+            self.depth_guard()?.parse_array_pattern()
         } else {
             let name = self.parse_binding_ident()?;
             Ok(Pattern::Ident(name))

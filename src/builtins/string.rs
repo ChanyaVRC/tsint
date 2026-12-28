@@ -366,8 +366,14 @@ pub(super) fn call_string_method(
         "toUpperCase" => Ok(Value::str(value_as_cow_str(&this).to_uppercase())),
         "charCodeAt" | "codePointAt" => {
             let s = value_as_cow_str(&this);
-            let idx = to_number(args.first().unwrap_or(&Value::Undefined)) as usize;
-            let code = str_code_at(&s, idx);
+            let n = to_number(args.first().unwrap_or(&Value::Undefined));
+            let code = if n.is_nan() {
+                str_code_at(&s, 0)
+            } else if !n.is_finite() || n.trunc() < 0.0 || n.trunc() >= (usize::MAX as f64) {
+                None
+            } else {
+                str_code_at(&s, n.trunc() as usize)
+            };
             Ok(match (name == "codePointAt", code) {
                 (_, Some(n)) => Value::Number(n),
                 (true, None) => Value::Undefined,

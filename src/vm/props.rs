@@ -42,28 +42,36 @@ pub(crate) fn parse_canonical_array_index(s: &str) -> Option<usize> {
     }
 }
 
-/// オブジェクトまたは配列の列挙可能な own キー一覧を返す（`for...in` / `Object.keys` 共通）。
-pub(crate) fn own_enumerable_keys(v: &Value) -> Vec<Value> {
+/// オブジェクトまたは配列の列挙可能な own キー名一覧を返す（`PropSlot::Accessor` も含む）。
+pub(crate) fn own_enumerable_key_rcs(v: &Value) -> Vec<Rc<str>> {
     match v {
         Value::Object(o) => {
             let b = o.borrow();
-            match &b.kind {
-                ObjKind::Array(items) => {
-                    let mut buf = std::fmt::NumBuffer::new();
-                    Vec::from_fn(items.len(), |i| {
-                        Value::Str(Rc::from(i.format_into(&mut buf)))
-                    })
+            let mut keys = Vec::new();
+            if let ObjKind::Array(items) = &b.kind {
+                let mut buf = std::fmt::NumBuffer::new();
+                keys.reserve(items.len() + b.props.len());
+                for i in 0..items.len() {
+                    keys.push(Rc::from(i.format_into(&mut buf)));
                 }
-                _ => b
-                    .props
-                    .iter()
-                    .filter(|(k, s)| matches!(s, PropSlot::Value(_)) && !is_internal_prop_key(k))
-                    .map(|(k, _)| Value::Str(k.clone()))
-                    .collect(),
             }
+            for (k, _) in b.props.iter() {
+                if !is_internal_prop_key(k) {
+                    keys.push(k.clone());
+                }
+            }
+            keys
         }
         _ => Vec::new(),
     }
+}
+
+/// オブジェクトまたは配列の列挙可能な own キー一覧を返す（`for...in` / `Object.keys` 共通）。
+pub(crate) fn own_enumerable_keys(v: &Value) -> Vec<Value> {
+    own_enumerable_key_rcs(v)
+        .into_iter()
+        .map(Value::Str)
+        .collect()
 }
 
 #[inline]
@@ -89,8 +97,8 @@ fn kind_prop_lookup(kind: &ObjKind, name: &str) -> Option<Value> {
                     .map(|idx| items.get(idx).cloned().unwrap_or(Value::Undefined))
             }
         }
-        ObjKind::Map(m) => (name == "size").then(|| Value::Number(m.entries.len() as f64)),
-        ObjKind::Set(s) => (name == "size").then(|| Value::Number(s.values.len() as f64)),
+        ObjKind::Map(m) => (name == "size").then(|| Value::Number(m.len() as f64)),
+        ObjKind::Set(s) => (name == "size").then(|| Value::Number(s.len() as f64)),
         ObjKind::Regex(re) => match name {
             "source" => Some(Value::Str(re.source.clone())),
             "flags" => Some(Value::Str(re.flags.clone())),
@@ -251,7 +259,7 @@ impl Vm {
         self.set_prop_object(o, name, None, value)
     }
 
-    pub(super) fn set_prop_rc(
+    pub(crate) fn set_prop_rc(
         &mut self,
         obj: &Value,
         name: &Rc<str>,
@@ -397,11 +405,10 @@ impl Vm {
                 match &b.kind {
                     ObjKind::Array(items) => Ok(items.clone()),
                     ObjKind::Map(m) => Ok(m
-                        .entries
                         .iter()
                         .map(|(k, val)| self.alloc_array(vec![k.clone(), val.clone()]))
                         .collect()),
-                    ObjKind::Set(s) => Ok(s.values.clone()),
+                    ObjKind::Set(s) => Ok(s.iter().cloned().collect()),
                     _ => Err(self.type_error(
                         "この値は反復できません（for...of/スプレッド対象ではありません）",
                     )),

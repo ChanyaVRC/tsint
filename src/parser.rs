@@ -91,6 +91,8 @@ pub struct Parser {
     speculative_depth: u32,
     /// 再帰下降の現在深さ（スタックオーバーフロー防止、T-6）。
     depth: u32,
+    /// `in` を二項演算子として受理するか（`for (k in obj)` の式 init では false）。
+    allow_in: bool,
 }
 
 impl Parser {
@@ -103,7 +105,21 @@ impl Parser {
             pending_angle_closes: 0,
             speculative_depth: 0,
             depth: 0,
+            allow_in: true,
         })
+    }
+
+    #[inline]
+    fn with_allow_in<T>(
+        &mut self,
+        allow_in: bool,
+        f: impl FnOnce(&mut Self) -> PResult<T>,
+    ) -> PResult<T> {
+        let prev = self.allow_in;
+        self.allow_in = allow_in;
+        let res = f(self);
+        self.allow_in = prev;
+        res
     }
 
     #[inline]
@@ -149,9 +165,9 @@ impl Parser {
     }
 
     #[inline]
-    fn begin_speculate(&mut self) -> usize {
+    fn begin_speculate(&mut self) -> (usize, i32) {
         self.speculative_depth += 1;
-        self.pos
+        (self.pos, self.pending_angle_closes)
     }
 
     #[inline]
@@ -161,10 +177,11 @@ impl Parser {
     }
 
     #[inline]
-    fn abort_speculate(&mut self, mark: usize) {
+    fn abort_speculate(&mut self, mark: (usize, i32)) {
         debug_assert!(self.speculative_depth > 0);
         self.speculative_depth -= 1;
-        self.pos = mark;
+        self.pos = mark.0;
+        self.pending_angle_closes = mark.1;
     }
 
     fn err(&self, message: impl Into<String>) -> ParseError {

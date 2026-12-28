@@ -130,8 +130,6 @@ pub enum OpCode {
     /// `typeof possiblyUndeclaredGlobal`: 未定義でも ReferenceError にせず
     /// "undefined" を返す（JS 仕様通り）。
     TypeOfGlobal(ConstIdx),
-    /// ToString（テンプレートリテラルの連結に使用）。
-    ToStringOp,
     /// スタック上位 N 個の値を単一バッファへ文字列連結して 1 個の `Value::Str` を push。
     ConcatStrings(u16),
     /// void 演算子（オペランドを評価して捨て undefined を push）は
@@ -210,9 +208,6 @@ pub enum OpCode {
     ObjectRestExclude(u16),
     /// 配列分割代入の rest 用: `stack [arr, startIndex] -> [restArr]`
     ArraySliceFrom,
-
-    // --- this / 式文脈 ---
-    LoadThis,
 
     /// クラス定義。定数表の ClassTemplate から実行時にクラス値を組み立てる。
     MakeClass(ConstIdx),

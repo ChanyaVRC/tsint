@@ -22,11 +22,6 @@ pub fn array_values(v: &Value) -> Vec<Value> {
     Vec::new()
 }
 
-/// コンパイル済み正規表現から `RegExp` インスタンスを作る。
-pub fn new_regex_value(re: Rc<crate::regex::Regex>) -> Value {
-    Value::Object(Rc::new(RefCell::new(ObjData::new(ObjKind::Regex(re)))))
-}
-
 #[inline]
 pub fn to_number(v: &Value) -> f64 {
     match v {

@@ -85,13 +85,15 @@ impl Parser {
     }
 
     pub(super) fn parse_block_stmts(&mut self) -> PResult<Box<[Stmt]>> {
-        self.expect_punct(Punct::LBrace)?;
-        let mut stmts = SmallStage::new();
-        while !self.is_punct(Punct::RBrace) {
-            stmts.push(self.parse_stmt()?);
-        }
-        self.expect_punct(Punct::RBrace)?;
-        Ok(stmts.into_boxed_slice())
+        self.with_allow_in(true, |p| {
+            p.expect_punct(Punct::LBrace)?;
+            let mut stmts = SmallStage::new();
+            while !p.is_punct(Punct::RBrace) {
+                stmts.push(p.parse_stmt()?);
+            }
+            p.expect_punct(Punct::RBrace)?;
+            Ok(stmts.into_boxed_slice())
+        })
     }
 
     fn parse_expr_stmt(&mut self) -> PResult<Stmt> {
@@ -253,8 +255,8 @@ impl Parser {
             return self.parse_for_c_style_tail(start, None);
         }
 
-        // 式から始まる init（`for (a of b)` / 通常の for-loop 両対応）。
-        let first_expr = self.parse_expr()?;
+        // 式から始まる init（`for (a in/of b)` / 通常の for-loop 両対応）。
+        let first_expr = self.with_allow_in(false, Self::parse_expr)?;
         if self.is_word("of") || self.is_word("in") {
             return self.parse_for_in_of_tail(start, ForInit::Expr(Box::new(first_expr)), is_await);
         }
@@ -637,14 +639,22 @@ impl Parser {
             specifiers.push(ImportSpecifier::Namespace(ns));
         } else if self.eat_punct(Punct::LBrace) {
             while !self.is_punct(Punct::RBrace) {
-                self.eat_word("type"); // 個別指定の `type` 修飾子は読み捨てる
+                let spec_type_only = self.is_word("type")
+                    && !self.peek_is_punct(1, Punct::Comma)
+                    && !self.peek_is_punct(1, Punct::RBrace)
+                    && !self.peek_word_is(1, "as");
+                if spec_type_only {
+                    self.bump();
+                }
                 let imported = self.parse_export_name()?;
                 let local = if self.eat_word("as") {
                     self.parse_binding_ident()?
                 } else {
                     imported.clone()
                 };
-                specifiers.push(ImportSpecifier::Named { imported, local });
+                if !spec_type_only {
+                    specifiers.push(ImportSpecifier::Named { imported, local });
+                }
                 if !self.eat_punct(Punct::Comma) {
                     break;
                 }
@@ -672,7 +682,7 @@ impl Parser {
             return self.parse_export_default(start);
         }
         if self.is_punct(Punct::Star) {
-            return self.parse_export_all(start);
+            return self.parse_export_all(start, false);
         }
 
         let mut type_only = false;
@@ -683,7 +693,7 @@ impl Parser {
             type_only = true;
         }
         if self.is_punct(Punct::Star) {
-            return self.parse_export_all(start);
+            return self.parse_export_all(start, type_only);
         }
 
         if self.is_punct(Punct::LBrace) {
@@ -768,7 +778,7 @@ impl Parser {
         ))
     }
 
-    fn parse_export_all(&mut self, start: Span) -> PResult<Stmt> {
+    fn parse_export_all(&mut self, start: Span, type_only: bool) -> PResult<Stmt> {
         self.expect_punct(Punct::Star)?;
         let as_name = if self.eat_word("as") {
             Some(self.parse_binding_ident()?.into_boxed_str())
@@ -778,7 +788,14 @@ impl Parser {
         self.expect_word("from")?;
         let source = self.expect_string_lit()?;
         self.consume_semi()?;
-        Ok(self.mk_stmt(start, StmtKind::ExportAll { as_name, source }))
+        Ok(self.mk_stmt(
+            start,
+            StmtKind::ExportAll {
+                as_name,
+                source,
+                type_only,
+            },
+        ))
     }
 
     fn parse_export_name(&mut self) -> PResult<String> {

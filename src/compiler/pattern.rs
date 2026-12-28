@@ -170,6 +170,28 @@ impl Compiler {
 
     // ---------------- 関数 ----------------
 
+    pub(super) fn compile_function_expr(&mut self, f: &Function, line: u32) -> CResult<()> {
+        if let Some(name) = f.name.as_deref() {
+            let saved_len = self.cur().locals.len();
+            let saved_next_slot = self.cur().next_slot;
+            let slot = self.declare_local(name, line)?;
+            if self.cur().loop_depth > 0 {
+                self.emit(OpCode::FreshLocal(slot), line);
+            }
+            let tpl = self.compile_function(f, name)?;
+            let c = self.add_const(Const::FunctionTemplate(Rc::new(tpl)));
+            self.emit(OpCode::MakeClosure(c), line);
+            self.emit(OpCode::Dup, line);
+            self.emit(OpCode::BindLocal(slot), line);
+            self.restore_scope(saved_len, saved_next_slot);
+        } else {
+            let tpl = self.compile_function(f, "")?;
+            let c = self.add_const(Const::FunctionTemplate(Rc::new(tpl)));
+            self.emit(OpCode::MakeClosure(c), line);
+        }
+        Ok(())
+    }
+
     pub(super) fn compile_function(
         &mut self,
         f: &Function,
@@ -249,6 +271,24 @@ impl Compiler {
     }
 
     // ---------------- クラス ----------------
+
+    pub(super) fn compile_class_expr(&mut self, c: &Class, line: u32) -> CResult<()> {
+        if let Some(name) = c.name.as_deref() {
+            let saved_len = self.cur().locals.len();
+            let saved_next_slot = self.cur().next_slot;
+            let slot = self.declare_local(name, line)?;
+            if self.cur().loop_depth > 0 {
+                self.emit(OpCode::FreshLocal(slot), line);
+            }
+            self.compile_class_value(c, line)?;
+            self.emit(OpCode::Dup, line);
+            self.emit(OpCode::BindLocal(slot), line);
+            self.restore_scope(saved_len, saved_next_slot);
+        } else {
+            self.compile_class_value(c, line)?;
+        }
+        Ok(())
+    }
 
     pub(super) fn compile_class_value(&mut self, c: &Class, line: u32) -> CResult<()> {
         if c.super_class.is_some() {
