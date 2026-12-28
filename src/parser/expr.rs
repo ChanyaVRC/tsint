@@ -90,7 +90,7 @@ impl Parser {
         let test = self.parse_prec(1)?;
         if self.eat_punct(Punct::Question) {
             let mut p = self.depth_guard()?;
-            let cons = p.with_allow_in(true, Self::parse_assign_expr)?;
+            let cons = p.allow_in_guard(true).parse_assign_expr()?;
             p.expect_punct(Punct::Colon)?;
             let alt = p.parse_assign_expr()?;
             return Ok(p.mk_expr(
@@ -317,7 +317,7 @@ impl Parser {
                         },
                     );
                 } else if self.eat_punct(Punct::LBracket) {
-                    let idx = self.depth_guard()?.with_allow_in(true, Self::parse_expr)?;
+                    let idx = self.depth_guard()?.allow_in_guard(true).parse_expr()?;
                     self.expect_punct(Punct::RBracket)?;
                     expr = self.mk_expr(
                         start,
@@ -339,7 +339,7 @@ impl Parser {
                     );
                 }
             } else if self.eat_punct(Punct::LBracket) {
-                let idx = self.depth_guard()?.with_allow_in(true, Self::parse_expr)?;
+                let idx = self.depth_guard()?.allow_in_guard(true).parse_expr()?;
                 self.expect_punct(Punct::RBracket)?;
                 expr = self.mk_expr(
                     start,
@@ -363,7 +363,9 @@ impl Parser {
                 // `foo<T>(...)` 投機的パース。'<' が比較演算子の可能性もあるため、
                 // 型引数として読めて、かつ直後に '(' が続く場合のみ確定させる。
                 let mark = self.begin_speculate();
-                let looks_like_call = self.skip_type_args().is_ok() && self.is_punct(Punct::LParen);
+                let looks_like_call = self.skip_type_args().is_ok()
+                    && self.pending_angle_closes == mark.1
+                    && self.is_punct(Punct::LParen);
                 if looks_like_call {
                     self.commit_speculate();
                     let args = self.parse_args()?;
@@ -417,7 +419,10 @@ impl Parser {
         };
         if p.is_punct(Punct::Lt) {
             let mark = p.begin_speculate();
-            if p.skip_type_args().is_ok() && p.is_punct(Punct::LParen) {
+            if p.skip_type_args().is_ok()
+                && p.pending_angle_closes == mark.1
+                && p.is_punct(Punct::LParen)
+            {
                 p.commit_speculate();
             } else {
                 p.abort_speculate(mark);
@@ -453,7 +458,7 @@ impl Parser {
                     },
                 );
             } else if self.eat_punct(Punct::LBracket) {
-                let idx = self.depth_guard()?.with_allow_in(true, Self::parse_expr)?;
+                let idx = self.depth_guard()?.allow_in_guard(true).parse_expr()?;
                 self.expect_punct(Punct::RBracket)?;
                 expr = self.mk_expr(
                     start,
@@ -471,25 +476,24 @@ impl Parser {
     }
 
     pub(super) fn parse_args(&mut self) -> PResult<Box<[Expr]>> {
-        let mut p = self.depth_guard()?;
-        p.with_allow_in(true, |p| {
-            p.expect_punct(Punct::LParen)?;
-            let mut args = SmallStage::new();
-            while !p.is_punct(Punct::RParen) {
-                let start = p.cur_span();
-                if p.eat_punct(Punct::DotDotDot) {
-                    let e = p.parse_assign_expr()?;
-                    args.push(p.mk_expr(start, ExprKind::Spread(Box::new(e))));
-                } else {
-                    args.push(p.parse_assign_expr()?);
-                }
-                if !p.eat_punct(Punct::Comma) {
-                    break;
-                }
+        let mut d = self.depth_guard()?;
+        let mut p = d.allow_in_guard(true);
+        p.expect_punct(Punct::LParen)?;
+        let mut args = SmallStage::new();
+        while !p.is_punct(Punct::RParen) {
+            let start = p.cur_span();
+            if p.eat_punct(Punct::DotDotDot) {
+                let e = p.parse_assign_expr()?;
+                args.push(p.mk_expr(start, ExprKind::Spread(Box::new(e))));
+            } else {
+                args.push(p.parse_assign_expr()?);
             }
-            p.expect_punct(Punct::RParen)?;
-            Ok(args.into_boxed_slice())
-        })
+            if !p.eat_punct(Punct::Comma) {
+                break;
+            }
+        }
+        p.expect_punct(Punct::RParen)?;
+        Ok(args.into_boxed_slice())
     }
 
     fn parse_primary(&mut self) -> PResult<Expr> {
@@ -515,11 +519,12 @@ impl Parser {
                 ))
             }
             TokenKind::TemplateHead(_) => {
-                let mut p = self.depth_guard()?;
+                let mut d = self.depth_guard()?;
+                let mut p = d.allow_in_guard(true);
                 let mut quasis = vec![p.bump_template_str()];
                 let mut exprs = SmallStage::new();
                 loop {
-                    let e = p.with_allow_in(true, Self::parse_expr)?;
+                    let e = p.parse_expr()?;
                     exprs.push(e);
                     match &p.cur().kind {
                         TokenKind::TemplateMiddle(_) => {
@@ -545,18 +550,19 @@ impl Parser {
                 Ok(self.mk_expr(start, ExprKind::RegexLit { pattern, flags }))
             }
             TokenKind::Punct(Punct::LParen) => {
-                let mut p = self.depth_guard()?;
+                let mut d = self.depth_guard()?;
+                let mut p = d.allow_in_guard(true);
                 p.bump();
-                let e = p.with_allow_in(true, Self::parse_expr)?;
+                let e = p.parse_expr()?;
                 p.expect_punct(Punct::RParen)?;
                 Ok(e)
             }
-            TokenKind::Punct(Punct::LBracket) => self
-                .depth_guard()?
-                .with_allow_in(true, Self::parse_array_lit),
-            TokenKind::Punct(Punct::LBrace) => self
-                .depth_guard()?
-                .with_allow_in(true, Self::parse_object_lit),
+            TokenKind::Punct(Punct::LBracket) => {
+                self.depth_guard()?.allow_in_guard(true).parse_array_lit()
+            }
+            TokenKind::Punct(Punct::LBrace) => {
+                self.depth_guard()?.allow_in_guard(true).parse_object_lit()
+            }
             TokenKind::Ident(_) => self.parse_ident_primary(),
             other => {
                 let msg = format!("式が必要ですが {other:?} が見つかりました");
@@ -922,45 +928,45 @@ impl Parser {
     /// 仮引数リスト `(a, b: T = 1, ...rest)` を読む。型注釈・デフォルト値・
     /// rest・分割代入パターンすべてに対応する。
     pub(super) fn parse_param_list(&mut self) -> PResult<Box<[Param]>> {
-        self.with_allow_in(true, |p| {
-            p.expect_punct(Punct::LParen)?;
-            let mut params = SmallStage::new();
-            while !p.is_punct(Punct::RParen) {
-                // アクセス修飾子 (constructor 引数プロパティ) は読み飛ばす。
-                loop {
-                    if p.is_word("public")
-                        || p.is_word("private")
-                        || p.is_word("protected")
-                        || p.is_word("readonly")
-                    {
-                        p.bump();
-                    } else {
-                        break;
-                    }
-                }
-                let rest = p.eat_punct(Punct::DotDotDot);
-                let pattern = p.parse_binding_pattern()?;
-                p.eat_punct(Punct::Question); // 任意パラメータ `?`
-                if p.eat_punct(Punct::Colon) {
-                    p.skip_type()?;
-                }
-                let default = if p.eat_punct(Punct::Eq) {
-                    Some(Box::new(p.parse_assign_expr()?))
+        let mut d = self.depth_guard()?;
+        let mut p = d.allow_in_guard(true);
+        p.expect_punct(Punct::LParen)?;
+        let mut params = SmallStage::new();
+        while !p.is_punct(Punct::RParen) {
+            // アクセス修飾子 (constructor 引数プロパティ) は読み飛ばす。
+            loop {
+                if p.is_word("public")
+                    || p.is_word("private")
+                    || p.is_word("protected")
+                    || p.is_word("readonly")
+                {
+                    p.bump();
                 } else {
-                    None
-                };
-                params.push(Param {
-                    pattern,
-                    default,
-                    rest,
-                });
-                if !p.eat_punct(Punct::Comma) {
                     break;
                 }
             }
-            p.expect_punct(Punct::RParen)?;
-            Ok(params.into_boxed_slice())
-        })
+            let rest = p.eat_punct(Punct::DotDotDot);
+            let pattern = p.parse_binding_pattern()?;
+            p.eat_punct(Punct::Question); // 任意パラメータ `?`
+            if p.eat_punct(Punct::Colon) {
+                p.skip_type()?;
+            }
+            let default = if p.eat_punct(Punct::Eq) {
+                Some(Box::new(p.parse_assign_expr()?))
+            } else {
+                None
+            };
+            params.push(Param {
+                pattern,
+                default,
+                rest,
+            });
+            if !p.eat_punct(Punct::Comma) {
+                break;
+            }
+        }
+        p.expect_punct(Punct::RParen)?;
+        Ok(params.into_boxed_slice())
     }
 
     /// `function` キーワードの後ろから読む関数式。
@@ -1014,21 +1020,22 @@ impl Parser {
         is_async: bool,
         name: Option<Box<str>>,
     ) -> PResult<Function> {
-        self.skip_type_params()?;
-        let params = self.parse_param_list()?;
-        if self.eat_punct(Punct::Colon) {
-            self.skip_type()?;
+        let mut p = self.depth_guard()?;
+        p.skip_type_params()?;
+        let params = p.parse_param_list()?;
+        if p.eat_punct(Punct::Colon) {
+            p.skip_type()?;
         }
-        let body = if self.is_punct(Punct::LBrace) {
-            Some(self.parse_block_stmts()?)
+        let body = if p.is_punct(Punct::LBrace) {
+            Some(p.parse_block_stmts()?)
         } else {
             // アンビエント宣言（本体なし）。ASI で `;` を読む。
-            self.consume_semi()?;
+            p.consume_semi()?;
             None
         };
         Ok(Function {
-            id: self.fresh_id(),
-            span: Span::new(start.start, self.prev_end()),
+            id: p.fresh_id(),
+            span: Span::new(start.start, p.prev_end()),
             name,
             params,
             body,

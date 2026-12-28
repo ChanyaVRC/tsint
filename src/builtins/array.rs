@@ -220,6 +220,9 @@ pub(super) fn call_array_method(
 }
 
 fn array_splice(vm: &mut Vm, this: &Value, args: &[Value]) -> Result<Value, Value> {
+    if args.is_empty() {
+        return Ok(vm.alloc_array(Vec::new()));
+    }
     let cur_len = with_array_ref(this, <[Value]>::len).unwrap_or(0);
     let len = cur_len as i64;
     let start = norm_index(args.first(), 0, len).clamp(0, len) as usize;

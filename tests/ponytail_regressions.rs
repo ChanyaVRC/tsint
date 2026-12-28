@@ -61,11 +61,20 @@ fn p1_lt_comparison_before_call_and_shift_speculate_restore() {
         const b = 8;
         const shifted = a < b >> 1;
         const ushifted = a < b >>> 1;
+        const parenShifted = a < b >> (1);
+        const parenUshifted = a < b >>> (1);
+        const geParen = a < b >= (0);
+        class Dummy {}
+        const newShift = new Dummy < b >> (1);
         const xs: Array<number> = [10, 20];
         function id<T>(v: T): T { return v; }
-        export const out = `${sum}|${cond}|${shifted}|${ushifted}|${xs.length}|${id<number>(42)}`;
+        const nestedGen = id<Array<number>>([1, 2, 3]).length;
+        export const out = `${sum}|${cond}|${shifted}|${ushifted}|${parenShifted}|${parenUshifted}|${geParen}|${newShift}|${xs.length}|${id<number>(42)}|${nestedGen}`;
     "#;
-    assert_eq!(mod_str(src, "out"), "6|true|true|true|2|42");
+    assert_eq!(
+        mod_str(src, "out"),
+        "6|true|true|true|true|true|true|false|2|42|3"
+    );
 }
 
 // =====================================================================
@@ -181,7 +190,7 @@ fn p3_inner_try_catch_without_finally_does_not_catch_outer_finally_throw() {
 
 #[test]
 fn p4_parser_depth_limit_guards_all_recursive_entries() {
-    let depth = 128usize;
+    let depth = 2000usize;
     let cases = [
         // 1. parse_args
         format!("{}1{};", "f(".repeat(depth), ")".repeat(depth)),
@@ -207,6 +216,19 @@ fn p4_parser_depth_limit_guards_all_recursive_entries() {
             "type T = {}number{};",
             "A<".repeat(depth),
             ">".repeat(depth)
+        ),
+        // 9. function expression default param
+        format!(
+            "const f = {}0{};",
+            "function(a=".repeat(depth),
+            "){}".repeat(depth)
+        ),
+        // 10. class expression extends & field initializer
+        format!("const c = {}A {{}};", "class extends ".repeat(depth)),
+        format!(
+            "const c = {}0{};",
+            "class { x = ".repeat(depth),
+            " }".repeat(depth)
         ),
     ];
     for (i, src) in cases.iter().enumerate() {
@@ -247,9 +269,20 @@ fn p5_for_in_without_declaration_and_allow_in_restore() {
         for ((function() { return "p" in obj; })(); !fnInOk; ) {
             fnInOk = true;
         }
-        export const out = `${keys.join(",")}|${keys2.join(",")}|${keys3.join(",")}|${parenOk}|${fnInOk}`;
+        let clsOut: any;
+        for (clsOut = class { x = "p" in obj; }; false; ) {}
+        const clsFieldOk = new clsOut().x === true;
+        export const out = `${keys.join(",")}|${keys2.join(",")}|${keys3.join(",")}|${parenOk}|${fnInOk}|${clsFieldOk}`;
     "#;
-    assert_eq!(mod_str(src, "out"), "a,b,c|x,y|z|true|true");
+    assert_eq!(mod_str(src, "out"), "a,b,c|x,y|z|true|true|true");
+    // 宣言なし for init 内のクラス式計算プロパティキーでも `in` がパースできること
+    assert!(
+        parse_module(
+            r#"const obj = { p: 1 }; let c; for (c = class { ["p" in obj ? "a" : "b"] = 1; }; false; ) {}"#,
+            "for_init_class_computed_in.ts"
+        )
+        .is_ok()
+    );
 }
 
 // =====================================================================
@@ -290,6 +323,9 @@ fn p6_string_char_code_at_and_code_point_at_negative_and_non_finite() {
 #[test]
 fn p7_array_splice_delete_count_coercion() {
     let src = r#"
+        const a0 = [1, 2, 3];
+        const r0 = a0.splice();
+
         const a1 = [1, 2, 3, 4];
         const r1 = a1.splice(1, "2" as any);
 
@@ -306,6 +342,7 @@ fn p7_array_splice_delete_count_coercion() {
         const r5 = a5.splice(1, true as any, 88);
 
         export const out = [
+            `${r0.join(",")}/${a0.join(",")}`,
             `${r1.join(",")}/${a1.join(",")}`,
             `${r2.join(",")}/${a2.join(",")}`,
             `${r3.join(",")}/${a3.join(",")}`,
@@ -315,7 +352,7 @@ fn p7_array_splice_delete_count_coercion() {
     "#;
     assert_eq!(
         mod_str(src, "out"),
-        "2,3/1,4|/1,2,3,4|2,3,4/1|/1,99,2,3,4|2/1,88,3,4"
+        "/1,2,3|2,3/1,4|/1,2,3,4|2,3,4/1|/1,99,2,3,4|2/1,88,3,4"
     );
 }
 
@@ -482,9 +519,31 @@ fn p12_named_fn_expr_class_expr_and_export_default_self_ref() {
         };
         const outerCType = typeof C;
         const b = Box.make(42);
-        export const out = `${fact(5)}|${outerFType}|${shadow}|${b.val}|${b.isSelf()}|${outerCType}`;
+
+        // ループの test / update 式内の名前付き関数式・クラス式も反復ごとに独立セルを持つ
+        const fnsFor: any[] = [];
+        for (let i = 0; i < 2; fnsFor.push(function f() { return f; }), i++) {}
+        const fnsWhile: any[] = [];
+        while (fnsWhile.push(function f() { return f; }) < 2) {}
+        const clssFor: any[] = [];
+        for (let i = 0; i < 2; clssFor.push(class K { static self() { return K; } }), i++) {}
+        const loopSelfOk =
+            fnsFor[0]() === fnsFor[0] &&
+            fnsFor[1]() === fnsFor[1] &&
+            fnsFor[0]() !== fnsFor[1]() &&
+            fnsWhile[0]() === fnsWhile[0] &&
+            fnsWhile[1]() === fnsWhile[1] &&
+            fnsWhile[0]() !== fnsWhile[1]() &&
+            clssFor[0].self() === clssFor[0] &&
+            clssFor[1].self() === clssFor[1] &&
+            clssFor[0] !== clssFor[1];
+
+        export const out = `${fact(5)}|${outerFType}|${shadow}|${b.val}|${b.isSelf()}|${outerCType}|${loopSelfOk}`;
     "#;
-    assert_eq!(mod_str(src, "out"), "120|undefined|7|42|true|undefined");
+    assert_eq!(
+        mod_str(src, "out"),
+        "120|undefined|7|42|true|undefined|true"
+    );
 
     // export default function f の自己再帰
     let host = MapHost(HashMap::from([

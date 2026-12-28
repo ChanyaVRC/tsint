@@ -259,9 +259,9 @@ impl Parser {
                 self.pending_angle_closes += 2;
                 true
             }
-            TokenKind::Punct(Punct::GtEq) => {
+            TokenKind::Punct(Punct::GtEq) if self.speculative_depth == 0 => {
                 // '>=' を '>' + '=' とみなして '=' を押し戻すことはできないため、
-                // ここでは寛容にそのまま消費する（コーパスには現れないケース）。
+                // 非投機時のみ寛容にそのまま消費する（コーパスには現れないケース）。
                 self.bump();
                 true
             }

@@ -85,15 +85,14 @@ impl Parser {
     }
 
     pub(super) fn parse_block_stmts(&mut self) -> PResult<Box<[Stmt]>> {
-        self.with_allow_in(true, |p| {
-            p.expect_punct(Punct::LBrace)?;
-            let mut stmts = SmallStage::new();
-            while !p.is_punct(Punct::RBrace) {
-                stmts.push(p.parse_stmt()?);
-            }
-            p.expect_punct(Punct::RBrace)?;
-            Ok(stmts.into_boxed_slice())
-        })
+        let mut p = self.allow_in_guard(true);
+        p.expect_punct(Punct::LBrace)?;
+        let mut stmts = SmallStage::new();
+        while !p.is_punct(Punct::RBrace) {
+            stmts.push(p.parse_stmt()?);
+        }
+        p.expect_punct(Punct::RBrace)?;
+        Ok(stmts.into_boxed_slice())
     }
 
     fn parse_expr_stmt(&mut self) -> PResult<Stmt> {
@@ -256,7 +255,7 @@ impl Parser {
         }
 
         // 式から始まる init（`for (a in/of b)` / 通常の for-loop 両対応）。
-        let first_expr = self.with_allow_in(false, Self::parse_expr)?;
+        let first_expr = self.allow_in_guard(false).parse_expr()?;
         if self.is_word("of") || self.is_word("in") {
             return self.parse_for_in_of_tail(start, ForInit::Expr(Box::new(first_expr)), is_await);
         }
@@ -443,44 +442,52 @@ impl Parser {
     // ---------- クラス ----------
 
     pub(super) fn parse_class_tail(&mut self) -> PResult<Class> {
-        let start = self.cur_span();
-        self.expect_word("class")?;
-        let name = if self.is_word("extends") || self.is_punct(Punct::LBrace) {
+        let mut p = self.depth_guard()?;
+        let start = p.cur_span();
+        p.expect_word("class")?;
+        let name = if p.is_word("extends") || p.is_punct(Punct::LBrace) {
             None
         } else {
-            self.bump_ident().map(String::into_boxed_str)
+            p.bump_ident().map(String::into_boxed_str)
         };
-        self.skip_type_params()?;
-        let super_class = if self.eat_word("extends") {
-            let e = self.parse_assign_expr()?;
+        p.skip_type_params()?;
+        let super_class = if p.eat_word("extends") {
+            let e = p.parse_assign_expr()?;
             Some(Box::new(e))
         } else {
             None
         };
-        if self.eat_word("implements") {
+        if p.eat_word("implements") {
             loop {
-                self.skip_type()?;
-                if !self.eat_punct(Punct::Comma) {
+                p.skip_type()?;
+                if !p.eat_punct(Punct::Comma) {
                     break;
                 }
             }
         }
-        self.expect_punct(Punct::LBrace)?;
-        let mut members = SmallStage::new();
-        while !self.is_punct(Punct::RBrace) {
-            if self.eat_punct(Punct::Semi) {
-                continue;
-            }
-            members.push(self.parse_class_member()?);
-        }
-        self.expect_punct(Punct::RBrace)?;
+        let members = p.parse_class_body()?;
         Ok(Class {
-            id: self.fresh_id(),
-            span: Span::new(start.start, self.prev_end()),
+            id: p.fresh_id(),
+            span: Span::new(start.start, p.prev_end()),
             name,
             super_class,
-            members: members.into_boxed_slice(),
+            members,
         })
+    }
+
+    fn parse_class_body(&mut self) -> PResult<Box<[ClassMember]>> {
+        let mut d = self.depth_guard()?;
+        let mut p = d.allow_in_guard(true);
+        p.expect_punct(Punct::LBrace)?;
+        let mut members = SmallStage::new();
+        while !p.is_punct(Punct::RBrace) {
+            if p.eat_punct(Punct::Semi) {
+                continue;
+            }
+            members.push(p.parse_class_member()?);
+        }
+        p.expect_punct(Punct::RBrace)?;
+        Ok(members.into_boxed_slice())
     }
 
     /// 次のトークンが修飾子として消費してよいか（消費すると本来のメンバ名を

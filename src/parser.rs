@@ -110,16 +110,13 @@ impl Parser {
     }
 
     #[inline]
-    fn with_allow_in<T>(
-        &mut self,
+    fn allow_in_guard<'a>(
+        &'a mut self,
         allow_in: bool,
-        f: impl FnOnce(&mut Self) -> PResult<T>,
-    ) -> PResult<T> {
+    ) -> std::mem::DropGuard<&'a mut Self, impl FnOnce(&'a mut Self) + use<'a>> {
         let prev = self.allow_in;
         self.allow_in = allow_in;
-        let res = f(self);
-        self.allow_in = prev;
-        res
+        std::mem::DropGuard::new(self, move |p| p.allow_in = prev)
     }
 
     #[inline]
