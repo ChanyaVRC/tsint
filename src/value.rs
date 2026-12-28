@@ -508,13 +508,13 @@ impl ObjData {
                 }
             }
             ObjKind::Map(m) => {
-                for (mut k, mut v) in m.entries {
+                for (mut k, mut v) in m.entries.into_iter().flatten() {
                     extract_value_obj(&mut k, push);
                     extract_value_obj(&mut v, push);
                 }
             }
             ObjKind::Set(s) => {
-                for mut v in s.values {
+                for mut v in s.values.into_iter().flatten() {
                     extract_value_obj(&mut v, push);
                 }
             }
@@ -715,75 +715,96 @@ impl MapKey {
 
 type ValIndex = Option<Box<FastHashMap<MapKey, usize>>>;
 
-fn build_val_index<'a>(keys: impl ExactSizeIterator<Item = &'a Value>) -> ValIndex {
-    let mut map = FastHashMap::with_capacity_and_hasher(keys.len() * 2, Default::default());
-    for (i, k) in keys.enumerate() {
-        map.insert(MapKey::from_value(k), i);
-    }
-    Some(Box::new(map))
-}
-
-fn sync_index_after_delete(
-    index: &mut ValIndex,
-    key: &Value,
-    idx: usize,
-    new_len: usize,
-    rebuild_keys: impl FnOnce() -> ValIndex,
-) {
-    if new_len <= MAP_LINEAR_THRESHOLD / 2 {
-        *index = None;
-    } else if let Some(idx_map) = index {
-        if idx_map.len() == new_len + 1 {
-            idx_map.remove(&MapKey::from_value(key));
-            for pos in idx_map.values_mut() {
-                if *pos > idx {
-                    *pos -= 1;
-                }
-            }
-        } else {
-            *index = rebuild_keys();
-        }
-    }
-}
-
 /// 挿入順を保持する Map ストレージ。要素数が少ない間は線形探索のみで追加確保ゼロ、
-/// 閾値を超えると遅延ハッシュ索引を構築して `find`/`set`/`has` を O(1) 化する。
+/// 閾値を超えると遅延ハッシュ索引＋トゥームストーン圧縮で `find`/`set`/`delete` を償却 O(1) 化する。
 #[derive(Default)]
 pub struct MapData {
-    pub entries: Vec<(Value, Value)>,
+    entries: Vec<Option<(Value, Value)>>,
     index: ValIndex,
 }
 
 impl MapData {
     #[inline]
-    pub fn find(&self, key: &Value) -> Option<usize> {
-        if let Some(ref idx_map) = self.index
-            && idx_map.len() == self.entries.len()
-        {
-            return idx_map.get(&MapKey::from_value(key)).copied();
+    pub fn len(&self) -> usize {
+        if let Some(ref idx_map) = self.index {
+            idx_map.len()
+        } else {
+            self.entries.len()
         }
-        self.entries
-            .iter()
-            .position(|(k, _)| same_value_zero(k, key))
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &(Value, Value)> {
+        self.entries.iter().flatten()
+    }
+
+    #[inline]
+    pub fn find(&self, key: &Value) -> Option<usize> {
+        if let Some(ref idx_map) = self.index {
+            idx_map.get(&MapKey::from_value(key)).copied()
+        } else {
+            self.entries
+                .iter()
+                .position(|e| matches!(e, Some((k, _)) if same_value_zero(k, key)))
+        }
+    }
+
+    #[inline]
+    pub fn get(&self, key: &Value) -> Option<&Value> {
+        let idx = self.find(key)?;
+        self.entries[idx].as_ref().map(|(_, v)| v)
     }
 
     fn build_index(&mut self) {
-        self.index = build_val_index(self.entries.iter().map(|(k, _)| k));
+        let mut map =
+            FastHashMap::with_capacity_and_hasher(self.entries.len() * 2, Default::default());
+        for (i, entry) in self.entries.iter().enumerate() {
+            if let Some((k, _)) = entry {
+                map.insert(MapKey::from_value(k), i);
+            }
+        }
+        self.index = Some(Box::new(map));
+    }
+
+    fn maybe_compact(&mut self) {
+        let live_len = self.len();
+        if live_len == 0 {
+            self.entries.clear();
+            self.index = None;
+            return;
+        }
+        let drop_index = live_len <= MAP_LINEAR_THRESHOLD / 2;
+        if drop_index
+            || (self.entries.len() > MAP_LINEAR_THRESHOLD && live_len * 2 <= self.entries.len())
+        {
+            self.entries.retain(Option::is_some);
+            if drop_index {
+                self.index = None;
+            } else if let Some(ref mut idx_map) = self.index {
+                idx_map.clear();
+                for (i, entry) in self.entries.iter().enumerate() {
+                    if let Some((k, _)) = entry {
+                        idx_map.insert(MapKey::from_value(k), i);
+                    }
+                }
+            }
+        }
     }
 
     pub fn set(&mut self, key: Value, val: Value) {
-        if let Some(ref idx_map) = self.index
-            && idx_map.len() != self.entries.len()
-        {
-            self.build_index();
-        }
         if let Some(ref mut idx_map) = self.index {
             let mk = MapKey::from_value(&key);
             if let Some(&i) = idx_map.get(&mk) {
-                self.entries[i].1 = val;
+                if let Some((_, existing)) = &mut self.entries[i] {
+                    *existing = val;
+                }
             } else {
                 let idx = self.entries.len();
-                self.entries.push((key, val));
+                self.entries.push(Some((key, val)));
                 idx_map.insert(mk, idx);
             }
             return;
@@ -791,11 +812,13 @@ impl MapData {
         if let Some(i) = self
             .entries
             .iter()
-            .position(|(k, _)| same_value_zero(k, &key))
+            .position(|e| matches!(e, Some((k, _)) if same_value_zero(k, &key)))
         {
-            self.entries[i].1 = val;
+            if let Some((_, existing)) = &mut self.entries[i] {
+                *existing = val;
+            }
         } else {
-            self.entries.push((key, val));
+            self.entries.push(Some((key, val)));
             if self.entries.len() > MAP_LINEAR_THRESHOLD {
                 self.build_index();
             }
@@ -803,16 +826,24 @@ impl MapData {
     }
 
     pub fn delete(&mut self, key: &Value) -> bool {
-        let Some(idx) = self.find(key) else {
-            return false;
-        };
-        self.entries.remove(idx);
-        let new_len = self.entries.len();
-        let entries = &self.entries;
-        sync_index_after_delete(&mut self.index, key, idx, new_len, || {
-            build_val_index(entries.iter().map(|(k, _)| k))
-        });
-        true
+        if let Some(ref mut idx_map) = self.index {
+            if let Some(idx) = idx_map.remove(&MapKey::from_value(key)) {
+                self.entries[idx] = None;
+                self.maybe_compact();
+                true
+            } else {
+                false
+            }
+        } else if let Some(idx) = self
+            .entries
+            .iter()
+            .position(|e| matches!(e, Some((k, _)) if same_value_zero(k, key)))
+        {
+            self.entries.remove(idx);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn clear(&mut self) {
@@ -821,45 +852,95 @@ impl MapData {
     }
 }
 
-/// 挿入順を保持する Set ストレージ。閾値超過時は遅延ハッシュ索引で O(1) 探索する。
+/// 挿入順を保持する Set ストレージ。閾値超過時は遅延ハッシュ索引＋トゥームストーン圧縮で償却 O(1) 化する。
 #[derive(Default)]
 pub struct SetData {
-    pub values: Vec<Value>,
+    values: Vec<Option<Value>>,
     index: ValIndex,
 }
 
 impl SetData {
     #[inline]
-    pub fn find(&self, v: &Value) -> Option<usize> {
-        if let Some(ref idx_map) = self.index
-            && idx_map.len() == self.values.len()
-        {
-            return idx_map.get(&MapKey::from_value(v)).copied();
+    pub fn len(&self) -> usize {
+        if let Some(ref idx_map) = self.index {
+            idx_map.len()
+        } else {
+            self.values.len()
         }
-        self.values.iter().position(|x| same_value_zero(x, v))
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Value> {
+        self.values.iter().flatten()
+    }
+
+    #[inline]
+    pub fn find(&self, v: &Value) -> Option<usize> {
+        if let Some(ref idx_map) = self.index {
+            idx_map.get(&MapKey::from_value(v)).copied()
+        } else {
+            self.values
+                .iter()
+                .position(|x| matches!(x, Some(x) if same_value_zero(x, v)))
+        }
     }
 
     fn build_index(&mut self) {
-        self.index = build_val_index(self.values.iter());
+        let mut map =
+            FastHashMap::with_capacity_and_hasher(self.values.len() * 2, Default::default());
+        for (i, entry) in self.values.iter().enumerate() {
+            if let Some(v) = entry {
+                map.insert(MapKey::from_value(v), i);
+            }
+        }
+        self.index = Some(Box::new(map));
+    }
+
+    fn maybe_compact(&mut self) {
+        let live_len = self.len();
+        if live_len == 0 {
+            self.values.clear();
+            self.index = None;
+            return;
+        }
+        let drop_index = live_len <= MAP_LINEAR_THRESHOLD / 2;
+        if drop_index
+            || (self.values.len() > MAP_LINEAR_THRESHOLD && live_len * 2 <= self.values.len())
+        {
+            self.values.retain(Option::is_some);
+            if drop_index {
+                self.index = None;
+            } else if let Some(ref mut idx_map) = self.index {
+                idx_map.clear();
+                for (i, entry) in self.values.iter().enumerate() {
+                    if let Some(v) = entry {
+                        idx_map.insert(MapKey::from_value(v), i);
+                    }
+                }
+            }
+        }
     }
 
     pub fn add(&mut self, v: Value) {
-        if let Some(ref idx_map) = self.index
-            && idx_map.len() != self.values.len()
-        {
-            self.build_index();
-        }
         if let Some(ref mut idx_map) = self.index {
             let mk = MapKey::from_value(&v);
             if let std::collections::hash_map::Entry::Vacant(e) = idx_map.entry(mk) {
                 let idx = self.values.len();
-                self.values.push(v);
+                self.values.push(Some(v));
                 e.insert(idx);
             }
             return;
         }
-        if !self.values.iter().any(|x| same_value_zero(x, &v)) {
-            self.values.push(v);
+        if !self
+            .values
+            .iter()
+            .any(|x| matches!(x, Some(x) if same_value_zero(x, &v)))
+        {
+            self.values.push(Some(v));
             if self.values.len() > MAP_LINEAR_THRESHOLD {
                 self.build_index();
             }
@@ -867,16 +948,24 @@ impl SetData {
     }
 
     pub fn delete(&mut self, v: &Value) -> bool {
-        let Some(idx) = self.find(v) else {
-            return false;
-        };
-        self.values.remove(idx);
-        let new_len = self.values.len();
-        let values = &self.values;
-        sync_index_after_delete(&mut self.index, v, idx, new_len, || {
-            build_val_index(values.iter())
-        });
-        true
+        if let Some(ref mut idx_map) = self.index {
+            if let Some(idx) = idx_map.remove(&MapKey::from_value(v)) {
+                self.values[idx] = None;
+                self.maybe_compact();
+                true
+            } else {
+                false
+            }
+        } else if let Some(idx) = self
+            .values
+            .iter()
+            .position(|x| matches!(x, Some(x) if same_value_zero(x, v)))
+        {
+            self.values.remove(idx);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn clear(&mut self) {
@@ -1243,19 +1332,17 @@ mod tests {
         map.set(Value::Number(f64::NAN), Value::Number(42.0));
         map.set(obj1.clone(), Value::Number(7.0));
         assert_eq!(
-            map.find(&Value::Number(0.0))
-                .map(|i| match map.entries[i].1 {
-                    Value::Number(n) => n,
-                    _ => -1.0,
-                }),
+            map.get(&Value::Number(0.0)).map(|v| match v {
+                Value::Number(n) => *n,
+                _ => -1.0,
+            }),
             Some(2.0)
         );
         assert_eq!(
-            map.find(&Value::Number(f64::NAN))
-                .map(|i| match map.entries[i].1 {
-                    Value::Number(n) => n,
-                    _ => -1.0,
-                }),
+            map.get(&Value::Number(f64::NAN)).map(|v| match v {
+                Value::Number(n) => *n,
+                _ => -1.0,
+            }),
             Some(42.0)
         );
         assert!(map.find(&obj1).is_some());
@@ -1266,7 +1353,10 @@ mod tests {
         assert!(!map.delete(&Value::str("k10")));
         assert!(map.find(&Value::str("k10")).is_none());
         map.set(Value::str("k10"), Value::Number(999.0));
-        assert_eq!(map.find(&Value::str("k10")), Some(map.entries.len() - 1));
+        assert!(matches!(
+            map.iter().last(),
+            Some((Value::Str(k), Value::Number(n))) if &**k == "k10" && *n == 999.0
+        ));
 
         // Set SameValueZero & delete
         set.add(Value::Number(-0.0));
@@ -1275,15 +1365,61 @@ mod tests {
         set.add(Value::Number(f64::NAN));
         assert!(set.find(&Value::Number(0.0)).is_some());
         assert!(set.find(&Value::Number(f64::NAN)).is_some());
-        let len_before = set.values.len();
+        let len_before = set.len();
         assert!(set.delete(&Value::str("k5")));
-        assert_eq!(set.values.len(), len_before - 1);
+        assert_eq!(set.len(), len_before - 1);
         assert!(set.find(&Value::str("k5")).is_none());
 
         map.clear();
         set.clear();
-        assert!(map.entries.is_empty() && map.index.is_none());
-        assert!(set.values.is_empty() && set.index.is_none());
+        assert!(map.is_empty() && map.index.is_none());
+        assert!(set.is_empty() && set.index.is_none());
+    }
+
+    #[test]
+    fn map_and_set_tombstone_compaction_and_bulk_delete() {
+        let mut map = MapData::default();
+        let mut set = SetData::default();
+        for i in 0..2000 {
+            let k = Value::Number(i as f64);
+            map.set(k.clone(), Value::Number((i * 2) as f64));
+            set.add(k);
+        }
+        assert!(map.index.is_some());
+        assert!(set.index.is_some());
+
+        // Delete 1995 items from front: triggers compaction and eventually drops index
+        for i in 0..1995 {
+            let k = Value::Number(i as f64);
+            assert!(map.delete(&k));
+            assert!(set.delete(&k));
+        }
+        assert_eq!(map.len(), 5);
+        assert_eq!(set.len(), 5);
+        assert!(map.index.is_none());
+        assert!(set.index.is_none());
+        assert_eq!(map.entries.len(), 5);
+        assert_eq!(set.values.len(), 5);
+
+        // Verify order preserved and re-insert appends to end
+        map.set(Value::Number(0.0), Value::Number(99.0));
+        set.add(Value::Number(0.0));
+        let m_keys: Vec<f64> = map
+            .iter()
+            .map(|(k, _)| match k {
+                Value::Number(n) => *n,
+                _ => -1.0,
+            })
+            .collect();
+        let s_vals: Vec<f64> = set
+            .iter()
+            .map(|v| match v {
+                Value::Number(n) => *n,
+                _ => -1.0,
+            })
+            .collect();
+        assert_eq!(m_keys, vec![1995.0, 1996.0, 1997.0, 1998.0, 1999.0, 0.0]);
+        assert_eq!(s_vals, vec![1995.0, 1996.0, 1997.0, 1998.0, 1999.0, 0.0]);
     }
 
     #[cfg(target_pointer_width = "64")]

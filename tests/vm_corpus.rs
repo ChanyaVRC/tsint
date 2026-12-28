@@ -46,7 +46,7 @@ fn map_entries(v: &Value) -> Vec<(Value, Value)> {
     if let Value::Object(o) = v
         && let ObjKind::Map(m) = &o.borrow().kind
     {
-        return m.entries.clone();
+        return m.iter().cloned().collect();
     }
     panic!("Map ではありません");
 }

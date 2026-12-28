@@ -360,8 +360,12 @@ impl<'i, 'h> Loader<'i, 'h> {
                 }
             }
             StmtKind::ExportAll {
+                type_only: true, ..
+            } => {}
+            StmtKind::ExportAll {
                 as_name: Some(ns_local),
                 source,
+                type_only: false,
             } => {
                 let resolved = self.resolve(&source, referrer)?;
                 let ns_name = self.load_dependency(&resolved)?;
@@ -371,6 +375,7 @@ impl<'i, 'h> Loader<'i, 'h> {
             StmtKind::ExportAll {
                 as_name: None,
                 source,
+                type_only: false,
             } => {
                 let resolved = self.resolve(&source, referrer)?;
                 let ns_name = self.load_dependency(&resolved)?;

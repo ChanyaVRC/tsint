@@ -298,6 +298,7 @@ pub enum StmtKind {
         /// `export * as ns from "mod"` の ns。
         as_name: Option<Box<str>>,
         source: String,
+        type_only: bool,
     },
     ExportDefault(Box<DefaultExportable>),
     /// `export const x = ...` / `export function f() {}` / `export class C {}`

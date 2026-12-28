@@ -37,7 +37,7 @@ impl Vm {
             }
             self.track_object(&obj);
             if let Ok(b) = obj.try_borrow() {
-                gc_visit_obj_data(&b, None, &mut |child| {
+                gc_visit_obj_data(&b, &mut |child| {
                     if Rc::weak_count(child) == 0 {
                         stack.push(child.clone());
                     }
@@ -95,11 +95,11 @@ impl Vm {
         let mut worklist: Vec<ObjRef> = Vec::with_capacity(64);
 
         for frame in &self.frames {
-            gc_visit_frame_raw(frame, &mut |o| gc_mark_obj(o, &mut marked, &mut worklist));
+            gc_visit_frame(frame, &mut |o| gc_mark_obj(o, &mut marked, &mut worklist));
         }
         for caller_stack in &self.suspended_callers {
             for frame in caller_stack {
-                gc_visit_frame_raw(frame, &mut |o| gc_mark_obj(o, &mut marked, &mut worklist));
+                gc_visit_frame(frame, &mut |o| gc_mark_obj(o, &mut marked, &mut worklist));
             }
         }
         for cell in self.globals.values() {
@@ -142,9 +142,7 @@ impl Vm {
                 }
                 MicrotaskJob::ResumeAwait { cont, outcome } => {
                     for frame in &cont.frames {
-                        gc_visit_frame_raw(frame, &mut |o| {
-                            gc_mark_obj(o, &mut marked, &mut worklist)
-                        });
+                        gc_visit_frame(frame, &mut |o| gc_mark_obj(o, &mut marked, &mut worklist));
                     }
                     gc_mark_obj(&cont.owner_promise, &mut marked, &mut worklist);
                     match outcome {
@@ -365,13 +363,13 @@ fn gc_collect_phase3_edges(b: &ObjData, p3: &mut Phase3State, direct: &mut impl 
             }
         }
         ObjKind::Map(m) => {
-            for (k, v) in &m.entries {
+            for (k, v) in m.iter() {
                 gc_visit_value(k, direct);
                 gc_visit_value(v, direct);
             }
         }
         ObjKind::Set(s) => {
-            for v in &s.values {
+            for v in s.iter() {
                 gc_visit_value(v, direct);
             }
         }
@@ -436,73 +434,34 @@ fn gc_collect_phase3_edges(b: &ObjData, p3: &mut Phase3State, direct: &mut impl 
     }
 }
 
-#[derive(Default)]
-struct GcDedupState {
-    seen_fns: FastHashSet<usize>,
-    seen_cells: FastHashSet<usize>,
-    seen_raw_args: FastHashSet<usize>,
-}
-
-fn gc_visit_cell(
-    cell: &Rc<RefCell<Value>>,
-    dedup: Option<&mut GcDedupState>,
-    f: &mut impl FnMut(&ObjRef),
-) {
-    if let Some(d) = dedup
-        && !d.seen_cells.insert(Rc::as_ptr(cell) as usize)
-    {
-        return;
-    }
+fn gc_visit_cell(cell: &Rc<RefCell<Value>>, f: &mut impl FnMut(&ObjRef)) {
     if let Ok(v) = cell.try_borrow() {
         gc_visit_value(&v, f);
     }
 }
 
-fn gc_visit_fn_upvalues(
-    fo: &Rc<FunctionObj>,
-    mut dedup: Option<&mut GcDedupState>,
-    f: &mut impl FnMut(&ObjRef),
-) {
-    if let Some(d) = dedup.as_deref_mut()
-        && !d.seen_fns.insert(Rc::as_ptr(fo) as usize)
-    {
-        return;
-    }
+fn gc_visit_fn_upvalues(fo: &Rc<FunctionObj>, f: &mut impl FnMut(&ObjRef)) {
     for cell in fo.upvalues.iter() {
-        gc_visit_cell(cell, dedup.as_deref_mut(), f);
+        gc_visit_cell(cell, f);
     }
 }
 
-fn gc_visit_frame(
-    frame: &Frame,
-    mut dedup: Option<&mut GcDedupState>,
-    f: &mut impl FnMut(&ObjRef),
-) {
+fn gc_visit_frame(frame: &Frame, f: &mut impl FnMut(&ObjRef)) {
     for slot in &frame.locals {
         match slot {
             LocalSlot::Direct(v) => gc_visit_value(v, f),
-            LocalSlot::Boxed(cell) => gc_visit_cell(cell, dedup.as_deref_mut(), f),
+            LocalSlot::Boxed(cell) => gc_visit_cell(cell, f),
         }
     }
     for cell in frame.upvalues.iter() {
-        gc_visit_cell(cell, dedup.as_deref_mut(), f);
+        gc_visit_cell(cell, f);
     }
     for v in &frame.stack {
         gc_visit_value(v, f);
     }
-    let visit_raw_args = match dedup {
-        Some(d) => d.seen_raw_args.insert(Rc::as_ptr(&frame.raw_args) as usize),
-        None => true,
-    };
-    if visit_raw_args {
-        for v in frame.raw_args.iter() {
-            gc_visit_value(v, f);
-        }
+    for v in frame.raw_args.iter() {
+        gc_visit_value(v, f);
     }
-}
-
-fn gc_visit_frame_raw(frame: &Frame, f: &mut impl FnMut(&ObjRef)) {
-    gc_visit_frame(frame, None, f);
 }
 
 fn gc_visit_props_and_proto(b: &ObjData, f: &mut impl FnMut(&ObjRef)) {
@@ -528,17 +487,11 @@ fn gc_visit_obj_outgoing(obj: &ObjRef, f: &mut impl FnMut(&ObjRef)) {
     let Ok(b) = obj.try_borrow() else {
         return;
     };
-    gc_visit_obj_data(&b, None, f);
+    gc_visit_obj_data(&b, f);
 }
 
-/// `ObjData` の出エッジをすべて訪問する。`dedup` が `Some` の場合は共有される
-/// `FunctionObj` / セル / `raw_args` をポインタ単位で重複排除して trial-deletion の
-/// 二重減算を防ぐ。
-fn gc_visit_obj_data(
-    b: &ObjData,
-    mut dedup: Option<&mut GcDedupState>,
-    f: &mut impl FnMut(&ObjRef),
-) {
+/// `ObjData` の出エッジをすべて訪問する。
+fn gc_visit_obj_data(b: &ObjData, f: &mut impl FnMut(&ObjRef)) {
     gc_visit_props_and_proto(b, f);
     match &b.kind {
         ObjKind::Plain | ObjKind::Error | ObjKind::Regex(_) => {}
@@ -548,17 +501,17 @@ fn gc_visit_obj_data(
             }
         }
         ObjKind::Map(m) => {
-            for (k, v) in &m.entries {
+            for (k, v) in m.iter() {
                 gc_visit_value(k, f);
                 gc_visit_value(v, f);
             }
         }
         ObjKind::Set(s) => {
-            for v in &s.values {
+            for v in s.iter() {
                 gc_visit_value(v, f);
             }
         }
-        ObjKind::Function(fo) => gc_visit_fn_upvalues(fo, dedup, f),
+        ObjKind::Function(fo) => gc_visit_fn_upvalues(fo, f),
         ObjKind::Native(n) => {
             for cap in &n.captures {
                 f(cap);
@@ -567,11 +520,11 @@ fn gc_visit_obj_data(
         ObjKind::Class(cd) => {
             f(&cd.prototype);
             if let Some(ctor) = &cd.ctor {
-                gc_visit_fn_upvalues(ctor, dedup.as_deref_mut(), f);
+                gc_visit_fn_upvalues(ctor, f);
             }
             for (_, init) in cd.instance_fields.iter() {
                 if let Some(fo) = init {
-                    gc_visit_fn_upvalues(fo, dedup.as_deref_mut(), f);
+                    gc_visit_fn_upvalues(fo, f);
                 }
             }
         }
@@ -597,7 +550,7 @@ fn gc_visit_obj_data(
                     }
                     PromiseReaction::Await(cont) => {
                         for frame in &cont.frames {
-                            gc_visit_frame(frame, dedup.as_deref_mut(), f);
+                            gc_visit_frame(frame, f);
                         }
                         f(&cont.owner_promise);
                     }

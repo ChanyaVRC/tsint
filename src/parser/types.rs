@@ -12,7 +12,7 @@ impl Parser {
     /// 型注釈 1 つを読み飛ばす。`skip_type` 呼び出し時点で型の先頭
     /// トークンにいることを前提とする。
     pub(super) fn skip_type(&mut self) -> PResult<()> {
-        self.skip_type_conditional()
+        self.depth_guard()?.skip_type_conditional()
     }
 
     /// `T extends U ? X : Y` 形式の条件型（コーパスには現れないが安全側の対応）。
@@ -22,9 +22,9 @@ impl Parser {
             self.bump();
             self.skip_type_union()?;
             if self.eat_punct(Punct::Question) {
-                self.skip_type_conditional()?;
+                self.skip_type()?;
                 self.expect_punct(Punct::Colon)?;
-                self.skip_type_conditional()?;
+                self.skip_type()?;
             }
         }
         Ok(())
@@ -108,12 +108,12 @@ impl Parser {
                 match name.as_str() {
                     "keyof" | "typeof" | "readonly" | "infer" | "unique" => {
                         self.bump();
-                        self.skip_type_postfix()
+                        self.depth_guard()?.skip_type_postfix()
                     }
                     "new" => {
                         // コンストラクタ型 `new (...) => T`
                         self.bump();
-                        self.skip_type_postfix()
+                        self.depth_guard()?.skip_type_postfix()
                     }
                     _ => {
                         self.bump();
@@ -232,7 +232,7 @@ impl Parser {
             }
         }
         if !self.close_angle_if_possible() {
-            // 閉じられていない場合でも fuzz 耐性のため寛容にそのまま返す。
+            return Err(self.err("'>' が必要です"));
         }
         Ok(())
     }
@@ -259,9 +259,9 @@ impl Parser {
                 self.pending_angle_closes += 2;
                 true
             }
-            TokenKind::Punct(Punct::GtEq) => {
+            TokenKind::Punct(Punct::GtEq) if self.speculative_depth == 0 => {
                 // '>=' を '>' + '=' とみなして '=' を押し戻すことはできないため、
-                // ここでは寛容にそのまま消費する（コーパスには現れないケース）。
+                // 非投機時のみ寛容にそのまま消費する（コーパスには現れないケース）。
                 self.bump();
                 true
             }

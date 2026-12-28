@@ -26,13 +26,13 @@ use crate::hash::FastHashMap;
 use crate::value::*;
 
 pub use ops::{
-    array_values, is_callable, loose_eq, new_regex_value, number_to_js_string, to_int32, to_number,
-    to_primitive, to_property_key_string, to_string_basic, to_uint32,
+    array_values, is_callable, loose_eq, number_to_js_string, to_int32, to_number, to_primitive,
+    to_property_key_string, to_string_basic, to_uint32,
 };
 pub(crate) use ops::{
     number_to_js_string_into, to_string_into, to_string_into_with_root, with_str_buf_rc,
 };
-pub(crate) use props::{is_internal_prop_key, own_enumerable_keys};
+pub(crate) use props::{is_internal_prop_key, own_enumerable_key_rcs, own_enumerable_keys};
 
 /// 自動循環参照 GC の最小トリガー閾値（新規オブジェクト確保数）。
 pub(super) const GC_MIN_THRESHOLD: usize = 2048;
@@ -760,6 +760,17 @@ impl Vm {
 
     pub fn range_error(&self, msg: impl Into<String>) -> Value {
         self.make_error("RangeError", msg.into())
+    }
+
+    #[inline]
+    pub(crate) fn check_array_len(&self, len: usize) -> Result<(), Value> {
+        if len > MAX_ARRAY_LEN {
+            Err(self.range_error(format!(
+                "Invalid array length: 上限 ({MAX_ARRAY_LEN}) を超えています"
+            )))
+        } else {
+            Ok(())
+        }
     }
 
     pub fn reference_error(&self, msg: impl Into<String>) -> Value {

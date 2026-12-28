@@ -541,11 +541,17 @@ fn export_named_reexport_from() {
 #[test]
 fn export_all_from() {
     let m = parse(r#"export * from "mod";"#);
-    let StmtKind::ExportAll { as_name, source } = &m.body[0].kind else {
+    let StmtKind::ExportAll {
+        as_name,
+        source,
+        type_only,
+    } = &m.body[0].kind
+    else {
         panic!("export * を期待")
     };
     assert!(as_name.is_none());
     assert_eq!(source, "mod");
+    assert!(!type_only);
 }
 
 #[test]

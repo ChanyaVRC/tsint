@@ -49,13 +49,9 @@ impl Compiler {
             }
             ExprKind::Assign { op, target, value }
                 if let ExprKind::Ident(name) = &target.kind
-                    && let VarLoc::Local(slot) = self.resolve(name) =>
+                    && let VarLoc::Local(slot) = self.resolve(name)
+                    && *op != AssignOp::Assign =>
             {
-                if *op == AssignOp::Assign {
-                    self.compile_expr(value)?;
-                    self.emit(OpCode::BindLocal(slot), line);
-                    return Ok(());
-                }
                 if let CompoundAssignOp::Binary(plain_op) = classify_compound_assign(*op) {
                     self.emit(OpCode::GetLocal(slot), line);
                     self.compile_expr(value)?;
@@ -154,12 +150,9 @@ impl Compiler {
             }
             ExprKind::ObjectLit(props) => self.compile_object_lit(props, line)?,
             ExprKind::Function(f) | ExprKind::Arrow(f) => {
-                let name = f.name.as_deref().unwrap_or("");
-                let tpl = self.compile_function(f, name)?;
-                let c = self.add_const(Const::FunctionTemplate(Rc::new(tpl)));
-                self.emit(OpCode::MakeClosure(c), line);
+                self.compile_function_expr(f, line)?;
             }
-            ExprKind::Class(c) => self.compile_class_value(c, line)?,
+            ExprKind::Class(c) => self.compile_class_expr(c, line)?,
             ExprKind::Unary { op, arg } => self.compile_unary(*op, arg, line)?,
             ExprKind::Update { op, arg, prefix } => self.compile_update(*op, arg, *prefix, line)?,
             ExprKind::Binary { op, left, right } => {
@@ -656,8 +649,9 @@ impl Compiler {
                     self.emit(OpCode::Dup, line);
                     self.emit_get_prop_key(prop, line)?;
                 } else if is_chain_callee {
-                    self.emit(OpCode::LoadUndefined, line);
                     self.compile_chain_or_base(callee, patches)?;
+                    self.emit(OpCode::LoadUndefined, line);
+                    self.emit(OpCode::Swap, line);
                 } else {
                     self.emit(OpCode::LoadUndefined, line);
                     self.compile_expr(callee)?;

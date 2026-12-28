@@ -85,12 +85,13 @@ impl Parser {
     }
 
     pub(super) fn parse_block_stmts(&mut self) -> PResult<Box<[Stmt]>> {
-        self.expect_punct(Punct::LBrace)?;
+        let mut p = self.allow_in_guard(true);
+        p.expect_punct(Punct::LBrace)?;
         let mut stmts = SmallStage::new();
-        while !self.is_punct(Punct::RBrace) {
-            stmts.push(self.parse_stmt()?);
+        while !p.is_punct(Punct::RBrace) {
+            stmts.push(p.parse_stmt()?);
         }
-        self.expect_punct(Punct::RBrace)?;
+        p.expect_punct(Punct::RBrace)?;
         Ok(stmts.into_boxed_slice())
     }
 
@@ -253,8 +254,8 @@ impl Parser {
             return self.parse_for_c_style_tail(start, None);
         }
 
-        // 式から始まる init（`for (a of b)` / 通常の for-loop 両対応）。
-        let first_expr = self.parse_expr()?;
+        // 式から始まる init（`for (a in/of b)` / 通常の for-loop 両対応）。
+        let first_expr = self.allow_in_guard(false).parse_expr()?;
         if self.is_word("of") || self.is_word("in") {
             return self.parse_for_in_of_tail(start, ForInit::Expr(Box::new(first_expr)), is_await);
         }
@@ -441,44 +442,52 @@ impl Parser {
     // ---------- クラス ----------
 
     pub(super) fn parse_class_tail(&mut self) -> PResult<Class> {
-        let start = self.cur_span();
-        self.expect_word("class")?;
-        let name = if self.is_word("extends") || self.is_punct(Punct::LBrace) {
+        let mut p = self.depth_guard()?;
+        let start = p.cur_span();
+        p.expect_word("class")?;
+        let name = if p.is_word("extends") || p.is_punct(Punct::LBrace) {
             None
         } else {
-            self.bump_ident().map(String::into_boxed_str)
+            p.bump_ident().map(String::into_boxed_str)
         };
-        self.skip_type_params()?;
-        let super_class = if self.eat_word("extends") {
-            let e = self.parse_assign_expr()?;
+        p.skip_type_params()?;
+        let super_class = if p.eat_word("extends") {
+            let e = p.parse_assign_expr()?;
             Some(Box::new(e))
         } else {
             None
         };
-        if self.eat_word("implements") {
+        if p.eat_word("implements") {
             loop {
-                self.skip_type()?;
-                if !self.eat_punct(Punct::Comma) {
+                p.skip_type()?;
+                if !p.eat_punct(Punct::Comma) {
                     break;
                 }
             }
         }
-        self.expect_punct(Punct::LBrace)?;
-        let mut members = SmallStage::new();
-        while !self.is_punct(Punct::RBrace) {
-            if self.eat_punct(Punct::Semi) {
-                continue;
-            }
-            members.push(self.parse_class_member()?);
-        }
-        self.expect_punct(Punct::RBrace)?;
+        let members = p.parse_class_body()?;
         Ok(Class {
-            id: self.fresh_id(),
-            span: Span::new(start.start, self.prev_end()),
+            id: p.fresh_id(),
+            span: Span::new(start.start, p.prev_end()),
             name,
             super_class,
-            members: members.into_boxed_slice(),
+            members,
         })
+    }
+
+    fn parse_class_body(&mut self) -> PResult<Box<[ClassMember]>> {
+        let mut d = self.depth_guard()?;
+        let mut p = d.allow_in_guard(true);
+        p.expect_punct(Punct::LBrace)?;
+        let mut members = SmallStage::new();
+        while !p.is_punct(Punct::RBrace) {
+            if p.eat_punct(Punct::Semi) {
+                continue;
+            }
+            members.push(p.parse_class_member()?);
+        }
+        p.expect_punct(Punct::RBrace)?;
+        Ok(members.into_boxed_slice())
     }
 
     /// 次のトークンが修飾子として消費してよいか（消費すると本来のメンバ名を
@@ -637,14 +646,22 @@ impl Parser {
             specifiers.push(ImportSpecifier::Namespace(ns));
         } else if self.eat_punct(Punct::LBrace) {
             while !self.is_punct(Punct::RBrace) {
-                self.eat_word("type"); // 個別指定の `type` 修飾子は読み捨てる
+                let spec_type_only = self.is_word("type")
+                    && !self.peek_is_punct(1, Punct::Comma)
+                    && !self.peek_is_punct(1, Punct::RBrace)
+                    && !self.peek_word_is(1, "as");
+                if spec_type_only {
+                    self.bump();
+                }
                 let imported = self.parse_export_name()?;
                 let local = if self.eat_word("as") {
                     self.parse_binding_ident()?
                 } else {
                     imported.clone()
                 };
-                specifiers.push(ImportSpecifier::Named { imported, local });
+                if !spec_type_only {
+                    specifiers.push(ImportSpecifier::Named { imported, local });
+                }
                 if !self.eat_punct(Punct::Comma) {
                     break;
                 }
@@ -672,7 +689,7 @@ impl Parser {
             return self.parse_export_default(start);
         }
         if self.is_punct(Punct::Star) {
-            return self.parse_export_all(start);
+            return self.parse_export_all(start, false);
         }
 
         let mut type_only = false;
@@ -683,7 +700,7 @@ impl Parser {
             type_only = true;
         }
         if self.is_punct(Punct::Star) {
-            return self.parse_export_all(start);
+            return self.parse_export_all(start, type_only);
         }
 
         if self.is_punct(Punct::LBrace) {
@@ -768,7 +785,7 @@ impl Parser {
         ))
     }
 
-    fn parse_export_all(&mut self, start: Span) -> PResult<Stmt> {
+    fn parse_export_all(&mut self, start: Span, type_only: bool) -> PResult<Stmt> {
         self.expect_punct(Punct::Star)?;
         let as_name = if self.eat_word("as") {
             Some(self.parse_binding_ident()?.into_boxed_str())
@@ -778,7 +795,14 @@ impl Parser {
         self.expect_word("from")?;
         let source = self.expect_string_lit()?;
         self.consume_semi()?;
-        Ok(self.mk_stmt(start, StmtKind::ExportAll { as_name, source }))
+        Ok(self.mk_stmt(
+            start,
+            StmtKind::ExportAll {
+                as_name,
+                source,
+                type_only,
+            },
+        ))
     }
 
     fn parse_export_name(&mut self) -> PResult<String> {

@@ -12,6 +12,35 @@ use super::ops::{
 };
 use super::{LocalSlot, MAX_ARRAY_LEN, RunOutcome, Vm, ascii_char_rc};
 
+fn set_local_checked(slot: &mut LocalSlot, value: Value) -> bool {
+    match slot {
+        LocalSlot::Direct(Value::Uninit) => false,
+        LocalSlot::Direct(dst) => {
+            *dst = value;
+            true
+        }
+        LocalSlot::Boxed(cell) => {
+            let mut b = cell.borrow_mut();
+            if matches!(*b, Value::Uninit) {
+                false
+            } else {
+                *b = value;
+                true
+            }
+        }
+    }
+}
+
+fn set_upvalue_checked(cell: &RefCell<Value>, value: Value) -> bool {
+    let mut b = cell.borrow_mut();
+    if matches!(*b, Value::Uninit) {
+        false
+    } else {
+        *b = value;
+        true
+    }
+}
+
 /// `IncLocal`/`DecLocal` 共通のインプレース加減算。未初期化（TDZ）なら `false` を返す。
 #[inline]
 fn adjust_local_slot(slot: &mut LocalSlot, delta: f64) -> bool {
@@ -151,9 +180,6 @@ impl Vm {
                         OpCode::LoadNull => frame.stack.push(Value::Null),
                         OpCode::LoadTrue => frame.stack.push(Value::Bool(true)),
                         OpCode::LoadFalse => frame.stack.push(Value::Bool(false)),
-                        OpCode::LoadThis => {
-                            unreachable!("This は Ident 解決経由でコンパイルされます")
-                        }
 
                         OpCode::GetLocal(slot) => match &frame.locals[slot as usize] {
                             LocalSlot::Direct(Value::Number(n)) => {
@@ -192,7 +218,11 @@ impl Vm {
                                 .last()
                                 .expect("オペランドスタックが空です")
                                 .clone();
-                            frame.locals[slot as usize].set(v);
+                            if !set_local_checked(&mut frame.locals[slot as usize], v) {
+                                frame.ip = ip;
+                                slow = Some((op, op_ip));
+                                break;
+                            }
                         }
                         OpCode::BindLocal(slot) => {
                             let v = frame.stack.pop().expect("オペランドスタックが空です");
@@ -241,7 +271,11 @@ impl Vm {
                                 .last()
                                 .expect("オペランドスタックが空です")
                                 .clone();
-                            *frame.upvalues[idx as usize].borrow_mut() = v;
+                            if !set_upvalue_checked(&frame.upvalues[idx as usize], v) {
+                                frame.ip = ip;
+                                slow = Some((op, op_ip));
+                                break;
+                            }
                         }
                         OpCode::GetArg(idx) => {
                             let v = frame
@@ -272,10 +306,10 @@ impl Vm {
                                                 hit = Some(Value::Number(items.len() as f64));
                                             }
                                             ObjKind::Map(m) if &**key == "size" => {
-                                                hit = Some(Value::Number(m.entries.len() as f64));
+                                                hit = Some(Value::Number(m.len() as f64));
                                             }
                                             ObjKind::Set(s) if &**key == "size" => {
-                                                hit = Some(Value::Number(s.values.len() as f64));
+                                                hit = Some(Value::Number(s.len() as f64));
                                             }
                                             _ => {}
                                         }
@@ -508,12 +542,6 @@ impl Vm {
                         OpCode::TypeOf => {
                             let a = top_mut!();
                             *a = Value::str(a.type_of());
-                        }
-                        OpCode::ToStringOp => {
-                            let a = top_mut!();
-                            if !matches!(a, Value::Str(_)) {
-                                *a = Value::Str(with_str_buf_rc(|buf| to_string_into(a, buf)));
-                            }
                         }
                         OpCode::ConcatStrings(count) => {
                             let cnt = count as usize;
@@ -761,9 +789,11 @@ impl Vm {
                 })
             }
             OpCode::GetLocal(_)
+            | OpCode::SetLocal(_)
             | OpCode::IncLocal(_)
             | OpCode::DecLocal(_)
-            | OpCode::GetUpvalue(_) => {
+            | OpCode::GetUpvalue(_)
+            | OpCode::SetUpvalue(_) => {
                 Err(self.reference_error("変数が初期化される前にアクセスされました（TDZ）"))
             }
             OpCode::GetGlobal(cidx) => {
@@ -788,7 +818,14 @@ impl Vm {
                 let v = self.top().clone();
                 match self.globals.get(&name) {
                     Some(cell) => {
-                        *cell.borrow_mut() = v;
+                        let mut b = cell.borrow_mut();
+                        if matches!(*b, Value::Uninit) {
+                            drop(b);
+                            return Err(self.reference_error(format!(
+                                "'{name}' は初期化される前に参照されました"
+                            )));
+                        }
+                        *b = v;
                         Ok(None)
                     }
                     None => Err(self.reference_error(format!("'{name}' は定義されていません"))),
@@ -916,53 +953,8 @@ impl Vm {
                 self.maybe_gc_if_top_level();
                 Ok(None)
             }
-            OpCode::SpreadAppendArray => {
-                let src = self.pop();
-                self.materialize_iter_array(&src).map(|items| {
-                    let arr = self.top().clone();
-                    if let Value::Object(o) = &arr
-                        && let ObjKind::Array(dst) = &mut o.borrow_mut().kind
-                    {
-                        dst.extend(items);
-                    }
-                    None
-                })
-            }
-            OpCode::ObjectSpread => {
-                let src = self.pop();
-                let obj = self.top().clone();
-                if let (Value::Object(dst), Value::Object(src_o)) = (&obj, &src) {
-                    let (entries, arr_items) = {
-                        let sb = src_o.borrow();
-                        let entries: Vec<(Rc<str>, Value)> = sb
-                            .props
-                            .iter()
-                            .filter_map(|(k, s)| match s {
-                                PropSlot::Value(v) if !super::props::is_internal_prop_key(k) => {
-                                    Some((k.clone(), v.clone()))
-                                }
-                                _ => None,
-                            })
-                            .collect();
-                        let arr_items = match &sb.kind {
-                            ObjKind::Array(items) => Some(items.clone()),
-                            _ => None,
-                        };
-                        (entries, arr_items)
-                    };
-                    let mut db = dst.borrow_mut();
-                    for (k, v) in entries {
-                        db.props.set_value(k, v);
-                    }
-                    if let Some(items) = arr_items {
-                        let mut buf = std::fmt::NumBuffer::new();
-                        for (i, it) in items.into_iter().enumerate() {
-                            db.props.set_value(Rc::from(i.format_into(&mut buf)), it);
-                        }
-                    }
-                }
-                Ok(None)
-            }
+            OpCode::SpreadAppendArray => self.exec_spread_append_array().map(|()| None),
+            OpCode::ObjectSpread => self.exec_object_spread().map(|()| None),
             OpCode::MakeIterArray => {
                 let v = self.pop();
                 self.materialize_iter_array(&v).map(|items| {
@@ -978,29 +970,7 @@ impl Vm {
                 self.push(arr);
                 Ok(None)
             }
-            OpCode::ObjectRestExclude(n) => {
-                let mut exclude = Vec::with_capacity(n as usize);
-                for _ in 0..n {
-                    exclude.push(to_property_key_string(&self.pop()));
-                }
-                let src = self.pop();
-                let mut out = ObjData::new(ObjKind::Plain);
-                if let Value::Object(o) = &src {
-                    for (k, s) in o.borrow().props.iter() {
-                        if super::props::is_internal_prop_key(k)
-                            || exclude.iter().any(|e| e == &**k)
-                        {
-                            continue;
-                        }
-                        if let PropSlot::Value(v) = s {
-                            out.props.set_value(k.clone(), v.clone());
-                        }
-                    }
-                }
-                let val = self.alloc_obj(out);
-                self.push(val);
-                Ok(None)
-            }
+            OpCode::ObjectRestExclude(n) => self.exec_object_rest_exclude(n).map(|()| None),
             OpCode::ArraySliceFrom => {
                 let start = self.pop();
                 let arr = self.pop();
@@ -1052,6 +1022,62 @@ impl Vm {
             }
             _ => unreachable!("ホットパスで処理済みの命令が外側へ到達しました"),
         }
+    }
+
+    fn exec_spread_append_array(&mut self) -> Result<(), Value> {
+        let src = self.pop();
+        let items = self.materialize_iter_array(&src)?;
+        let arr = self.top().clone();
+        if let Value::Object(o) = &arr {
+            let new_len = match &o.borrow().kind {
+                ObjKind::Array(dst) => Some(dst.len().saturating_add(items.len())),
+                _ => None,
+            };
+            if let Some(n) = new_len {
+                self.check_array_len(n)?;
+                if let ObjKind::Array(dst) = &mut o.borrow_mut().kind {
+                    dst.extend(items);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn exec_object_spread(&mut self) -> Result<(), Value> {
+        let src = self.pop();
+        let obj = self.top().clone();
+        if let Value::Object(dst) = &obj
+            && matches!(&src, Value::Object(_))
+        {
+            let keys = super::props::own_enumerable_key_rcs(&src);
+            for k in keys {
+                let val = self.get_prop(&src, &k)?;
+                dst.borrow_mut().props.set_value(k, val);
+            }
+        }
+        Ok(())
+    }
+
+    fn exec_object_rest_exclude(&mut self, n: u16) -> Result<(), Value> {
+        let mut exclude = Vec::with_capacity(n as usize);
+        for _ in 0..n {
+            exclude.push(to_property_key_string(&self.pop()));
+        }
+        let src = self.pop();
+        let mut out = ObjData::new(ObjKind::Plain);
+        if matches!(&src, Value::Object(_)) {
+            let keys = super::props::own_enumerable_key_rcs(&src);
+            for k in keys {
+                if exclude.iter().any(|e| e == &*k) {
+                    continue;
+                }
+                let val = self.get_prop(&src, &k)?;
+                out.props.set_value(k, val);
+            }
+        }
+        let val = self.alloc_obj(out);
+        self.push(val);
+        Ok(())
     }
 
     /// 例外を現在のフレームから外側へ向かって処理できる場所を探す。

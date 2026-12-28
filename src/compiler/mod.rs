@@ -68,8 +68,8 @@ pub(super) enum Ctrl {
         label: Rc<str>,
         break_patches: Vec<usize>,
     },
-    TryFinally {
-        finally: Rc<[Stmt]>,
+    TryScope {
+        finally: Option<Rc<[Stmt]>>,
         /// この `try`/`catch` 本体内にインライン展開された `finally` コピーの命令範囲（T-13）。
         excluded_ranges: Vec<(u32, u32)>,
     },
@@ -155,7 +155,7 @@ pub fn compile_module(module: &Module) -> CResult<Rc<Chunk>> {
     };
     c.cur().chunk.is_module = true;
     // モジュールトップレベルの `this` は undefined（strict mode 相当）。
-    // スロット 0 を this 用として予約しておく（LoadThis が読む）。
+    // スロット 0 を `%this` として予約しておく。
     let this_slot = c.cur().alloc_slot(0)?;
     c.cur().locals.push(LocalVar {
         name: "%this".into(),

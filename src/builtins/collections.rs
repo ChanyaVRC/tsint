@@ -121,7 +121,7 @@ pub(super) fn call_map_method(
     Some(match name {
         "get" => {
             let key = arg_ref(args, 0);
-            let val = with_map_ref(&this, |m| m.find(key).map(|i| m.entries[i].1.clone()))
+            let val = with_map_ref(&this, |m| m.get(key).cloned())
                 .flatten()
                 .unwrap_or(Value::Undefined);
             Ok(val)
@@ -143,23 +143,18 @@ pub(super) fn call_map_method(
             Ok(Value::Bool(deleted))
         }
         "keys" => {
-            let ks = with_map_ref(&this, |m| {
-                m.entries.iter().map(|(k, _)| k.clone()).collect()
-            })
-            .unwrap_or_default();
+            let ks = with_map_ref(&this, |m| m.iter().map(|(k, _)| k.clone()).collect())
+                .unwrap_or_default();
             Ok(vm.alloc_array(ks))
         }
         "values" => {
-            let vs = with_map_ref(&this, |m| {
-                m.entries.iter().map(|(_, v)| v.clone()).collect()
-            })
-            .unwrap_or_default();
+            let vs = with_map_ref(&this, |m| m.iter().map(|(_, v)| v.clone()).collect())
+                .unwrap_or_default();
             Ok(vm.alloc_array(vs))
         }
         "entries" => {
             let pairs = with_map_ref(&this, |m| {
-                m.entries
-                    .iter()
+                m.iter()
                     .map(|(k, v)| vm.alloc_array(vec![k.clone(), v.clone()]))
                     .collect()
             })
@@ -168,7 +163,8 @@ pub(super) fn call_map_method(
         }
         "forEach" => (|| {
             let cb = arg(args, 0);
-            let entries = with_map_ref(&this, |m| m.entries.clone()).unwrap_or_default();
+            let entries: Vec<(Value, Value)> =
+                with_map_ref(&this, |m| m.iter().cloned().collect()).unwrap_or_default();
             for (k, v) in entries {
                 vm.call_value(cb.clone(), Value::Undefined, &[v, k, this.clone()])?;
             }
@@ -209,12 +205,13 @@ pub(super) fn call_set_method(
             Ok(Value::Bool(deleted))
         }
         "keys" | "values" => {
-            let vs = with_set_ref(&this, |s| s.values.clone()).unwrap_or_default();
+            let vs = with_set_ref(&this, |s| s.iter().cloned().collect()).unwrap_or_default();
             Ok(vm.alloc_array(vs))
         }
         "forEach" => (|| {
             let cb = arg(args, 0);
-            let values = with_set_ref(&this, |s| s.values.clone()).unwrap_or_default();
+            let values: Vec<Value> =
+                with_set_ref(&this, |s| s.iter().cloned().collect()).unwrap_or_default();
             for v in values {
                 vm.call_value(cb.clone(), Value::Undefined, &[v.clone(), v, this.clone()])?;
             }

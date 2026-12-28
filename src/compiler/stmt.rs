@@ -142,6 +142,19 @@ impl Compiler {
             {
                 self.compile_function_decl_value(f, s.span.start.line)?;
             }
+            if let StmtKind::ExportDefault(d) = &s.kind
+                && let DefaultExportable::Function(f) = d.as_ref()
+                && let Some(name) = f.name.as_deref()
+                && name != "default"
+            {
+                let line = s.span.start.line;
+                let tpl = self.compile_function(f, name)?;
+                let c = self.add_const(Const::FunctionTemplate(Rc::new(tpl)));
+                self.emit(OpCode::MakeClosure(c), line);
+                self.emit(OpCode::Dup, line);
+                self.emit_bind_var(name, line);
+                self.emit_bind_var("default", line);
+            }
         }
         for s in stmts {
             self.compile_stmt(s)?;
@@ -176,9 +189,20 @@ impl Compiler {
                 hoisted_slots.push((slot, line));
             }
             StmtKind::ExportDecl(inner) => self.hoist_stmt_names(inner, hoisted_slots)?,
-            StmtKind::ExportDefault(_) => {
+            StmtKind::ExportDefault(d) => {
                 let slot = self.declare_local("default", line)?;
                 hoisted_slots.push((slot, line));
+                let named = match d.as_ref() {
+                    DefaultExportable::Function(f) => f.name.as_deref(),
+                    DefaultExportable::Class(c) => c.name.as_deref(),
+                    DefaultExportable::Expr(_) => None,
+                };
+                if let Some(name) = named
+                    && name != "default"
+                {
+                    let name_slot = self.declare_local(name, line)?;
+                    hoisted_slots.push((name_slot, line));
+                }
             }
             _ => {}
         }
@@ -271,19 +295,30 @@ impl Compiler {
             StmtKind::Labeled { label, body } => self.compile_labeled(label, body, line)?,
             StmtKind::Import(_) => return Err(err(line, "import 文は未対応です")),
             StmtKind::ExportNamed { .. } | StmtKind::ExportAll { .. } => {}
-            StmtKind::ExportDefault(d) => {
-                match d.as_ref() {
-                    DefaultExportable::Expr(e) => self.compile_expr(e)?,
-                    DefaultExportable::Function(f) => {
-                        let name = f.name.as_deref().unwrap_or("");
-                        let tpl = self.compile_function(f, name)?;
-                        let c = self.add_const(Const::FunctionTemplate(Rc::new(tpl)));
-                        self.emit(OpCode::MakeClosure(c), line);
-                    }
-                    DefaultExportable::Class(c) => self.compile_class_value(c, line)?,
+            StmtKind::ExportDefault(d) => match d.as_ref() {
+                DefaultExportable::Expr(e) => {
+                    self.compile_expr(e)?;
+                    self.emit_bind_var("default", line);
                 }
-                self.emit_bind_var("default", line);
-            }
+                DefaultExportable::Function(f) => {
+                    if f.name.as_deref().is_some_and(|n| n != "default") {
+                        // hoist_and_compile で巻き上げ初期化済み。
+                    } else {
+                        self.compile_function_expr(f, line)?;
+                        self.emit_bind_var("default", line);
+                    }
+                }
+                DefaultExportable::Class(c) => {
+                    self.compile_class_value(c, line)?;
+                    if let Some(name) = c.name.as_deref()
+                        && name != "default"
+                    {
+                        self.emit(OpCode::Dup, line);
+                        self.emit_bind_var(name, line);
+                    }
+                    self.emit_bind_var("default", line);
+                }
+            },
             StmtKind::ExportDecl(inner) => self.compile_stmt(inner)?,
             StmtKind::TsInterface { .. }
             | StmtKind::TsTypeAlias { .. }
@@ -651,7 +686,10 @@ impl Compiler {
         let mut target_idx = None;
         for i in (0..self.cur().control.len()).rev() {
             match &self.cur().control[i] {
-                Ctrl::TryFinally { finally, .. } => finallies.push((i, finally.clone())),
+                Ctrl::TryScope {
+                    finally: Some(finally),
+                    ..
+                } => finallies.push((i, finally.clone())),
                 Ctrl::Loop { label: l, .. } if label.is_none() || l.as_deref() == label => {
                     target_idx = Some(i);
                     break;
@@ -712,6 +750,9 @@ impl Compiler {
     }
 
     fn compile_return(&mut self, arg: Option<&Expr>, line: u32) -> CResult<()> {
+        if self.cur().chunk.is_module {
+            return Err(err(line, "モジュールトップレベルでは return できません"));
+        }
         if let Some(e) = arg {
             self.compile_expr(e)?;
         } else {
@@ -721,7 +762,10 @@ impl Compiler {
         let mut finallies: Vec<(usize, Rc<[Stmt]>)> = Vec::new();
         for i in (0..len).rev() {
             match &self.cur().control[i] {
-                Ctrl::TryFinally { finally, .. } => finallies.push((i, finally.clone())),
+                Ctrl::TryScope {
+                    finally: Some(finally),
+                    ..
+                } => finallies.push((i, finally.clone())),
                 Ctrl::FuncBoundary => break,
                 _ => {}
             }
@@ -756,21 +800,17 @@ impl Compiler {
     ) -> CResult<()> {
         let finally_rc: Option<Rc<[Stmt]>> =
             finalizer.map(|f| Rc::from(f.to_vec().into_boxed_slice()));
-        let control_idx = if let Some(fin) = &finally_rc {
-            self.cur().control.push(Ctrl::TryFinally {
-                finally: fin.clone(),
-                excluded_ranges: Vec::new(),
-            });
-            Some(self.cur().control.len() - 1)
-        } else {
-            None
-        };
+        self.cur().control.push(Ctrl::TryScope {
+            finally: finally_rc.clone(),
+            excluded_ranges: Vec::new(),
+        });
+        let control_idx = self.cur().control.len() - 1;
 
         let try_start = self.cur_addr();
         self.compile_block_new_scope(block)?;
         let try_end = self.cur_addr();
-        if let (Some(fin), Some(idx)) = (&finally_rc, control_idx) {
-            self.compile_finally_copy(idx, fin)?;
+        if let Some(fin) = &finally_rc {
+            self.compile_finally_copy(control_idx, fin)?;
         }
         let jump_after_try = self.emit_jump(OpCode::Jump, line);
 
@@ -795,21 +835,17 @@ impl Compiler {
             self.hoist_and_compile(&h.body)?;
             self.restore_scope(saved_len, saved_next_slot);
             catch_end = self.cur_addr();
-            if let (Some(fin), Some(idx)) = (&finally_rc, control_idx) {
-                self.compile_finally_copy(idx, fin)?;
+            if let Some(fin) = &finally_rc {
+                self.compile_finally_copy(control_idx, fin)?;
             }
             jump_after_catch = Some(self.emit_jump(OpCode::Jump, line));
         }
 
-        let mut excluded_ranges = if let Some(idx) = control_idx {
-            match self.cur().control.remove(idx) {
-                Ctrl::TryFinally {
-                    excluded_ranges, ..
-                } => excluded_ranges,
-                _ => Vec::new(),
-            }
-        } else {
-            Vec::new()
+        let mut excluded_ranges = match self.cur().control.remove(control_idx) {
+            Ctrl::TryScope {
+                excluded_ranges, ..
+            } => excluded_ranges,
+            _ => Vec::new(),
         };
         excluded_ranges.sort_unstable_by_key(|&(s, _)| s);
 
@@ -873,7 +909,7 @@ impl Compiler {
         self.cur().control.extend(saved_tail);
         if copy_end > copy_start {
             for ctrl in &mut self.cur().control[control_idx..] {
-                if let Ctrl::TryFinally {
+                if let Ctrl::TryScope {
                     excluded_ranges, ..
                 } = ctrl
                 {
